@@ -9,9 +9,10 @@ design of **billion-context** (and its compression kernel, acp-kernel) by ranxia
 Taken from that project at commit `230753fc6`:
 
 - the prompt texts `COMPRESS_PHILOSOPHY` and `HOW_TO_COMPRESS_RULES`
-  (`kernel/src/compression-rules.ts`), copied verbatim into `internal/fold/prompts.go`;
+  (`kernel/src/compression-rules.ts`), copied verbatim into `internal/fold/rules.txt`;
 - nudge wording and the `compress` / `decompress` tool descriptions (`kernel/src/nudge-text.ts`,
-  `kernel/src/compress-tools.ts`), copied or adapted;
+  `kernel/src/compress-tools.ts`), copied or adapted in `internal/fold/nudge.go` and
+  `internal/fold/prompts.go`;
 - the design: message refs, protected zone, range folding, the in-proxy tool loop and the nudge
   thresholds. No source code was copied; `docs/fold.md` cites the files each decision follows.
 

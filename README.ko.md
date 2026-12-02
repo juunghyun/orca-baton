@@ -75,6 +75,7 @@ Claude Code 에서 `/swap personal` 을 치세요. 훅이 모델 호출 전에 �
 | `baton list` · `rm <이름>` · `alias <이름> <새 이름>` | 목록, 제거(폴더는 남음), 이름 바꾸기 |
 | `baton rule [add <경로> <계정> \| rm <경로> \| default <계정>]` | 폴더 규칙 |
 | `baton set bypass\|update\|chip on\|off` | 권한 확인 건너뛰기 · npm 으로 깐 Claude Code 자동 최신화 · effort 레벨 칩 |
+| `baton set fold <계정> on\|off` | 그 계정의 컨텍스트 접기(실험 기능, 기본 꺼짐. 아래 참고) |
 | `baton lang en\|ko` | 화면 언어 |
 | `baton install` · `uninstall` | `/swap`·훅·HUD 넣기/빼기 |
 
@@ -90,6 +91,33 @@ Claude Code 에서 `/swap personal` 을 치세요. 훅이 모델 호출 전에 �
   "default": "work"
 }
 ```
+
+## 컨텍스트 접기 (실험 기능)
+
+기본은 꺼짐입니다. 계정에 켜면 그 계정의 Claude Code 가 `127.0.0.1` 의 작은 프록시 `baton-fold` 를 거쳐 API 와 통신합니다. 긴 대화에서 더 볼 일이 없는 구간을 모델이 직접 요약으로 접고, 필요하면 다시 펼 수 있게 해 줍니다. 디스크의 대화 기록은 바뀌지 않습니다. 접기는 API 로 보내는 내용만 바꿉니다.
+
+`baton-fold` 는 별도 프로그램이고 릴리스에는 아직 들어 있지 않습니다. 저장소를 받아 `baton` 옆에 빌드하세요:
+
+```sh
+go build -o ~/.local/bin/baton-fold ./cmd/baton-fold
+```
+
+계정별로 켜고 끕니다. 그 뒤에 여는 Claude Code 탭부터 적용됩니다:
+
+```sh
+baton set fold personal on
+baton set fold personal off
+```
+
+- 켜진 계정으로 띄울 때 baton 이 `baton-fold` 가 없으면 띄우고, 그 Claude Code 에만 `ANTHROPIC_BASE_URL` 을 넣습니다. 프록시를 띄우지 못하면 알리고 접기 없이 Claude Code 를 띄웁니다. 일회성 호출(`-p`, `--version`)에는 쓰지 않습니다.
+- 모델에게 `compress`, `decompress` 도구 두 개가 더 보입니다. 실행되면 `📦 [fold] Compressed m00012–m00040 → 1 block(s), ~18.2K tokens saved.` 같은 줄이 한 줄 보입니다.
+- 접은 내용은 세션별로 `~/.local/state/orca-baton/fold/` 에 원문과 함께 남습니다. 그래서 접기를 켠 다른 계정으로 `/swap` 해도 이어집니다. 이 폴더를 지우면 접은 것을 모두 잊고, 다음 요청은 전체가 그대로 나갑니다.
+- 로그인 정보는 프록시를 그대로 지나가며 저장하거나 기록하지 않습니다. 프록시는 `127.0.0.1` 에서만 듣습니다(포트 48170, `BATON_FOLD_PORT` 로 바꿉니다).
+- 프록시를 멈추려면 접기를 끄고, 쓰던 탭을 다시 연 뒤 `pkill -x baton-fold` 를 실행하세요. 접기가 켜진 탭이 남아 있으면 몇 초 안에 프록시를 다시 띄웁니다.
+
+동작 방식과 구현하지 않은 것: [docs/fold.md](docs/fold.md).
+
+컨텍스트 접기는 [billion-context](https://github.com/ranxianglei/billion-context) 와 그 커널 [acp-kernel](https://github.com/ranxianglei/acp-kernel) 을 씁니다. `baton-fold` 는 두 프로젝트의 핵심 설계를 Go 로 다시 구현했고, 요약 규칙과 도구 설명을 가져왔습니다(MIT 와 출처 표시 조항, [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 참고).
 
 ## 제거
 

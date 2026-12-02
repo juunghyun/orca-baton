@@ -31,6 +31,27 @@ Claude Code ──ANTHROPIC_BASE_URL──▶ baton-fold (127.0.0.1) ──▶ a
 - State is read from disk on every request and written with temp-file + rename. The process holds no
   session state, so restarting it loses nothing.
 
+### Running it
+
+baton does this for you (`baton set fold <account> on`), but the proxy can also be run by hand:
+
+```sh
+baton-fold [--port N] [--upstream URL]
+```
+
+| | Default | |
+|---|---|---|
+| `--port`, or `BATON_FOLD_PORT` for baton | `48170` | `--port 0` picks a free port and prints it |
+| `--upstream`, or `BATON_FOLD_UPSTREAM` | `https://api.anthropic.com` | where requests are forwarded |
+| `BATON_FOLD_WINDOW` | from the request | context window in tokens, for the nudge |
+| `BATON_FOLD_BIN` (read by baton) | next to `baton`, then `PATH` | which `baton-fold` baton starts |
+
+`GET /__fold/health` answers `{"ok":true,"pid":…,"version":…}`. baton uses it to attach to a running
+proxy, starts one (detached, output in `~/.local/state/orca-baton/fold/daemon.log`) when there is
+none, and checks every five seconds while `claude` runs so a dead proxy comes back. One-shot calls
+(`claude -p`, `--version`) are never routed through the proxy, and an `ANTHROPIC_BASE_URL` that is
+already set is left alone.
+
 ## When a request is rewritten
 
 A `POST /v1/messages` request is left byte-for-byte alone unless all of these hold:
@@ -130,31 +151,36 @@ Shown when all of these hold for the conversation:
 |---|---|---|
 | context in use | ≥ 45% of the window | `nudge.minContextLimitPct`, `kernel/src/config.ts:11` |
 | foldable candidates in total | ≥ 50,000 tokens | `growthFloor`/`growthCap`, `config.ts:16-17` |
-| growth since the last nudge | ≥ 22,500 tokens (0.45 × 50,000) | `minGrowthRatio`, `config.ts:19`; `kernel/src/compress.ts:2341-2344` |
+| growth since the last nudge, if that nudge was not followed by a fold | ≥ 22,500 tokens (0.45 × 50,000) | `minGrowthRatio`, `config.ts:19`; `kernel/src/compress.ts:2341-2344` |
 
-A successful `compress` clears the growth reference, so a remaining backlog is offered again on the
-next turn (bili `compress.ts:980-992`, first-sight bypass `:2408-2412`).
+A successful `compress` clears the growth reference, so a remaining backlog of 50,000 tokens or more
+is offered again on the next turn (bili `compress.ts:980-992`, first-sight bypass `:2408-2412`).
+Only this "growth band" of bili's decision is implemented; its over-limit and emergency bands are not.
 
 The nudge lists candidate ranges, oldest first, each with its token size, message count and
 tool/text split (bili `kernel/src/nudge-text.ts:205-222`). It never states how full the window is:
 "compress by need, not by percentage".
 
-Candidates are runs of unprotected, unfolded messages, cut at a user message once a run has three
-messages (bili `kernel/src/segment.ts:34-49`), trimmed so no tool call is separated from its result,
-and merged until each has at least 5,000 characters (bili `kernel/src/recommend.ts:663-725`).
+Candidates are runs of unprotected, unfolded messages. A run is cut at a user question (a user
+message without tool results) once it holds 5,000 characters, the least `compress` accepts; a
+smaller leftover joins the candidate before it (bili segments by turn and merges small ranges,
+`kernel/src/segment.ts:34-49`, `kernel/src/recommend.ts:663-725`). No cut can separate a tool call
+from its result. At most 30 are listed; the rest are summed in one line.
 
-Token numbers use the last upstream `usage` of the conversation
+The size of the context is the last upstream `usage` of the conversation
 (`input_tokens + cache_read_input_tokens + cache_creation_input_tokens`, bili `src/util.ts:205-226`)
-to scale the local estimate. The local estimate is bili's: one token per CJK character, four other
-characters per token (`kernel/src/tokenize.ts:5-13`).
+plus the estimated growth since that request; without a usage report it is the local estimate
+alone. Sizes printed per range and in tags are local estimates, bili's: one token per CJK
+character, four other characters per token (`kernel/src/tokenize.ts:5-13`).
 
-The window is 200,000 tokens unless the request says otherwise: an `anthropic-beta: context-Nm`
-header, then an `[Nm]` suffix on the model name (the first two steps of bili
-`src/server/handle.ts:1162-1169`). `BATON_FOLD_WINDOW` overrides both.
+The window is 200,000 tokens unless the request carries an `anthropic-beta: context-Nm` header
+(the first step of bili `src/server/handle.ts:1162-1169`). `BATON_FOLD_WINDOW` overrides both. On a
+1M window the nudge therefore stays quiet until about 450,000 tokens.
 
 The nudge is one trailing user message after the last conversation message (before a trailing
-`system`-role run, bili `kernel/src/wire/anthropic.ts:506-514`). The client never sees it, so it is
-never part of a later request (bili `src/server/prepare-anthropic.ts:644-650`).
+`system`-role run, bili `kernel/src/wire/anthropic.ts:506-514`). A request that ends with an
+assistant message gets none, and neither do the proxy's follow-up requests. The client never sees
+it, so it is never part of a later request (bili `src/server/prepare-anthropic.ts:644-650`).
 
 ## compress
 
@@ -179,8 +205,8 @@ shorter than 50 or longer than 20,000 characters, the ranges together hold fewer
 characters, or a summary is not smaller than what it replaces (bili `kernel/src/config.ts:32-36`,
 `kernel/src/compress.ts:649`, `:2155-2189`, `src/stream.ts:1586-1602`).
 
-The original messages of every block are written once to `<session id>.<block id>.json` next to the
-state file.
+The original messages of every block are written to `<session id>.d/<block id>.json` next to the
+state file, before the block is recorded.
 
 ### Protected zone
 
@@ -190,7 +216,8 @@ Never folded (bili `kernel/src/recommend.ts:73-76`, `:121-156`, `kernel/src/conf
 - the latest user question: the last user message without tool results, and the last user message
   with any text;
 - the last 3 messages, and further back until 5,000 tokens are covered;
-- messages whose role is neither `user` nor `assistant`.
+- messages whose role is neither `user` nor `assistant`;
+- the other half of any tool call or result that one of the above holds.
 
 The `compress` call itself (bili `kernel/src/protected.ts:18`) needs no rule: the call and its
 result exist only inside the proxy's loop and never have a number.
@@ -231,8 +258,9 @@ At most 10 upstream responses are chained for one client request (bili `MAX_LOOP
 
 What the client receives is one valid Anthropic stream: a single `message_start`, content block
 indexes renumbered without gaps, every block opened and closed, one `message_delta` and one
-`message_stop`. The final `message_delta` carries the usage of the last upstream response
-(bili `src/loop/adapter-anthropic.ts:230-262`).
+`message_stop`. The final `message_delta` carries the stop reason and the usage of the last upstream
+response, including its input counts (bili `src/loop/adapter-anthropic.ts:230-262`); output tokens
+of the earlier responses in the chain are not added up.
 
 The `compress` call and its result never reach the client, so they are absent from every later
 request. The status line stays in the client's transcript as ordinary assistant text.
@@ -266,7 +294,7 @@ Failures:
 - `blocks`: `members` are message numbers in order. Inactive blocks are kept.
 - `lanes`: per conversation (keyed by the first message), the last upstream input size, the local
   estimate of that same request, and the size when a nudge was last shown.
-- `<session id>.<block id>.json`: the original messages of a block, as the client sent them.
+- `<session id>.d/<block id>.json`: the original messages of a block, as the client sent them.
 
 The state is keyed by session id only. baton's `/swap` resumes the same session id on another
 account, so numbers and blocks carry over.

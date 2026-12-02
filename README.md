@@ -75,6 +75,7 @@ Three lines under the prompt:
 | `baton list` · `rm <name>` · `alias <name> <new>` | List, remove (the folder stays), rename |
 | `baton rule [add <path> <account> \| rm <path> \| default <account>]` | Folder rules |
 | `baton set bypass\|update\|chip on\|off` | Skip permission prompts · keep npm-installed Claude Code updated · effort level chip |
+| `baton set fold <account> on\|off` | Context folding for that account (experimental, off by default; see below) |
 | `baton lang en\|ko` | Display language |
 | `baton install` · `uninstall` | Add or remove `/swap`, its hook and the HUD |
 
@@ -90,6 +91,33 @@ Settings live in `~/.config/orca-baton/config.json`. Per-account `args` and `env
   "default": "work"
 }
 ```
+
+## Context folding (experimental)
+
+Off by default. When you turn it on for an account, that account's Claude Code talks to the API through `baton-fold`, a small proxy on `127.0.0.1`. It lets the model fold parts of a long conversation it no longer needs into summaries it writes itself, and unfold them again later. Your transcript on disk is not changed; folding only changes what is sent to the API.
+
+`baton-fold` is a separate program and releases don't ship it yet. Build it from a clone, next to `baton`:
+
+```sh
+go build -o ~/.local/bin/baton-fold ./cmd/baton-fold
+```
+
+Turn it on or off per account. It applies to Claude Code tabs opened afterwards:
+
+```sh
+baton set fold personal on
+baton set fold personal off
+```
+
+- With fold on, baton starts `baton-fold` if it isn't running and sets `ANTHROPIC_BASE_URL` for that Claude Code only. If the proxy can't start, baton says so and starts Claude Code without it. One-shot calls (`-p`, `--version`) never use it.
+- The model gets two extra tools, `compress` and `decompress`. When one runs you see a line such as `📦 [fold] Compressed m00012–m00040 → 1 block(s), ~18.2K tokens saved.`
+- Folds are kept per session in `~/.local/state/orca-baton/fold/`, together with the original messages, so they survive `/swap` to another account that has fold on. Delete that folder to forget every fold; the next request then goes out in full.
+- Your login passes through the proxy untouched and is never stored or logged. The proxy listens on `127.0.0.1` only (port 48170; `BATON_FOLD_PORT` changes it).
+- To stop the proxy, turn fold off, reopen the tabs that used it, then `pkill -x baton-fold`. A tab that still has fold on brings the proxy back within a few seconds.
+
+How it works and what is not implemented: [docs/fold.md](docs/fold.md).
+
+Context folding uses [billion-context](https://github.com/ranxianglei/billion-context) and its kernel [acp-kernel](https://github.com/ranxianglei/acp-kernel): `baton-fold` re-implements their core design in Go and carries their summary rules and tool descriptions (MIT with an attribution term, see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
 
 ## Uninstall
 
