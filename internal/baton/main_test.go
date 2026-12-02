@@ -11,6 +11,7 @@ import (
 )
 
 var batonBin string // TestMain 이 빌드한 진짜 바이너리. 래퍼·훅·신호는 프로세스 경계를 넘어야 시험이 된다.
+var foldBinary string
 
 func TestMain(m *testing.M) {
 	dir, err := os.MkdirTemp("", "baton-bin-")
@@ -21,15 +22,26 @@ func TestMain(m *testing.M) {
 	if out, err := exec.Command("go", "build", "-o", batonBin, "../../cmd/baton").CombinedOutput(); err != nil {
 		panic(string(out))
 	}
+	foldBinary = filepath.Join(dir, "baton-fold")
+	if out, err := exec.Command("go", "build", "-o", foldBinary, "../../cmd/baton-fold").CombinedOutput(); err != nil {
+		panic(string(out))
+	}
 	code := m.Run()
 	os.RemoveAll(dir)
 	os.Exit(code)
 }
 
 // 가짜 claude: 받은 계정·인자를 기록한다. FAKE_SWAP 이 있으면 첫 실행에서 대화를 만들고 /swap 을 친 것처럼 훅을 부른다.
+// FAKE_API 가 있고 ANTHROPIC_BASE_URL 을 받았으면 그 파일을 세션 sid-1 의 /v1/messages 요청으로 보낸다.
 
 const fakeClaude = `#!/bin/sh
 { printf 'run cfg=%s acct=%s name=%s args=' "${CLAUDE_CONFIG_DIR-}" "$BATON_ACCOUNT" "${CLAUDE_CODE_SESSION_NAME-}"; printf '[%s]' "$@"; echo; } >> "$FAKE_LOG"
+echo "base=${ANTHROPIC_BASE_URL-}" >> "$FAKE_LOG"
+if [ -n "$FAKE_API" ] && [ -n "$ANTHROPIC_BASE_URL" ]; then
+  curl -sS -X POST "$ANTHROPIC_BASE_URL/v1/messages?beta=true" -H "X-Claude-Code-Session-Id: sid-1" \
+    -H "Authorization: $FAKE_AUTH" -H "Content-Type: application/json" --data-binary "@$FAKE_API" >> "$FAKE_LOG.api" 2>&1
+  echo "api=$?" >> "$FAKE_LOG"
+fi
 case " $* " in *" --resume "*) exit "${FAKE_RC:-0}" ;; esac
 if [ -n "$FAKE_SWAP" ]; then
   cfg="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
@@ -54,6 +66,7 @@ type sandbox struct {
 	home string
 	fake string
 	log  string
+	out  string // 마지막 run 에서 baton 이 화면에 찍은 것
 }
 
 // newSandbox 는 가짜 HOME 을 만들고 이 프로세스의 환경도 그쪽으로 돌린다. 실사용 설정·계정 폴더에 닿지 않게.
@@ -65,7 +78,8 @@ func newSandbox(t *testing.T) *sandbox {
 		h = r // macOS 의 /var → /private/var
 	}
 	t.Setenv("HOME", h)
-	for _, k := range []string{"XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "BATON_TAB", "BATON_ACCOUNT", "BATON_BIN", "COLUMNS"} {
+	for _, k := range []string{"XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "BATON_TAB", "BATON_ACCOUNT", "BATON_BIN", "COLUMNS",
+		"ANTHROPIC_BASE_URL", "BATON_FOLD_BIN", "BATON_FOLD_PORT", "BATON_FOLD_UPSTREAM"} {
 		t.Setenv(k, "")
 		os.Unsetenv(k)
 	}
@@ -145,7 +159,8 @@ func (s *sandbox) runAs(bin, dir string, env []string, args ...string) (int, str
 	go func() { done <- cmd.Wait() }()
 	select {
 	case err := <-done:
-		s.t.Logf("baton %v\n%s", args, out.String())
+		s.out = out.String()
+		s.t.Logf("baton %v\n%s", args, s.out)
 		return exitCode(err), s.read("fake.log")
 	case <-time.After(20 * time.Second):
 		cmd.Process.Kill()

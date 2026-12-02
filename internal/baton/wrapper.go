@@ -97,7 +97,13 @@ func (c *Config) runWrapper(acc Account, args []string, explicit bool) int {
 		cmd := exec.Command(bin, argv...)
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 		cmd.Env = launchEnv(acc, sessionName)
+		stop := make(chan struct{})
+		if extra := foldEnv(acc); extra != nil {
+			cmd.Env = append(cmd.Env, extra...)
+			go watchFold(stop)
+		}
 		rc, name := supervise(cmd, acc)
+		close(stop)
 
 		m, ok := takeMarker(os.Getpid())
 		if !ok {
