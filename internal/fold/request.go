@@ -27,7 +27,7 @@ func (s *Server) messages(w http.ResponseWriter, r *http.Request, sid string) {
 		http.Error(w, "baton-fold: request body too large", http.StatusRequestEntityTooLarge)
 		return
 	}
-	p, err := s.rewrite(sid, body)
+	p, err := s.rewrite(sid, body, windowOf(r.Header))
 	if err != nil {
 		s.logf("fold %s: %v; request passed through unchanged", sid, err)
 	}
@@ -44,7 +44,7 @@ func (s *Server) messages(w http.ResponseWriter, r *http.Request, sid string) {
 }
 
 // rewrite 는 상류로 보낼 요청을 만든다. nil 이면 손대지 않는다.
-func (s *Server) rewrite(sid string, body []byte) (p *plan, err error) {
+func (s *Server) rewrite(sid string, body []byte, window int) (p *plan, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			p, err = nil, fmt.Errorf("panic: %v", r)
@@ -81,22 +81,27 @@ func (s *Server) rewrite(sid string, body []byte) (p *plan, err error) {
 	if nTools == 0 && !c.folded() {
 		return nil, nil
 	}
-	if minted {
-		// 저장하지 못한 번호는 쓰지 않는다: 다음 턴에 다른 번호가 나가면 모델이 본 번호와 어긋난다.
-		if err := st.save(path); err != nil {
-			return nil, err
-		}
-	}
-	p = &plan{msgs: msgs}
-	// 도구와 규칙은 응답을 가로챌 수 있는 요청(도구가 있는 스트리밍)에만 끼운다.
+	p = &plan{msgs: msgs, lane: msgs[0].hash, est: c.est()}
+	view := c.view()
+	// 도구와 규칙은 응답을 가로챌 수 있는 요청(도구가 있는 스트리밍)에만 끼운다. 쪽지도 그때만.
 	if stream, _ := top.get("stream"); nTools > 0 && string(bytes.TrimSpace(stream)) == "true" {
 		p.loop = true
 		tools, _ := top.get("tools")
 		top.set("tools", withTools(tools))
 		system, _ := top.get("system")
 		top.set("system", withRules(system))
+		ln := st.lane(p.lane)
+		before := *ln
+		view = c.withNudge(view, ln, window)
+		minted = minted || *ln != before
 	}
-	top.set("messages", joinArr(c.view()))
+	if minted {
+		// 저장하지 못한 번호는 쓰지 않는다: 다음 턴에 다른 번호가 나가면 모델이 본 번호와 어긋난다.
+		if err := st.save(path); err != nil {
+			return nil, err
+		}
+	}
+	top.set("messages", joinArr(view))
 	p.top, p.body = top, top.bytes()
 	return p, nil
 }

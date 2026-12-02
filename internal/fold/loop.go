@@ -23,6 +23,8 @@ type plan struct {
 	loop bool   // 도구를 끼웠다: 응답에서 compress/decompress 를 가로챈다
 	top  obj    // 다시 쓴 최상위. 재요청 때 messages 만 바꿔 넣는다
 	msgs []*msg // 번호를 붙인 원본 대화
+	lane string // 이 대화의 크기 기록 키(첫 메시지 해시)
+	est  int    // body 에 실은 대화의 추정 토큰
 }
 
 // turn 은 클라이언트 요청 하나에 대한 응답. 상류 응답 여러 개를 Anthropic 형식의 스트림 하나로 이어 붙인다:
@@ -70,7 +72,7 @@ func (t *turn) write(b []byte) {
 // converse 는 요청을 보내고, 응답에 프록시 도구 호출만 있으면 실행 결과를 붙여 다시 묻기를 되풀이한다.
 func (s *Server) converse(w http.ResponseWriter, r *http.Request, sid string, p *plan) {
 	t := &turn{s: s, w: w, sid: sid, p: p}
-	body := p.body
+	body, est := p.body, p.est
 	for n := 1; ; n++ {
 		res, err := s.send(r, body)
 		if err != nil {
@@ -98,6 +100,7 @@ func (s *Server) converse(w http.ResponseWriter, r *http.Request, sid string, p 
 		}
 		rd := t.relay(res.Body, n == 1)
 		res.Body.Close()
+		s.recordUsage(sid, p.lane, rd.usage, est)
 		if !rd.again {
 			if n > 1 && rd.delta == nil && !rd.failed {
 				t.fail(nil, "the follow-up response ended early")
@@ -106,7 +109,7 @@ func (s *Server) converse(w http.ResponseWriter, r *http.Request, sid string, p 
 		}
 		if n < maxRounds {
 			t.extra = append(t.extra, rd.replay()...)
-			if body, err = s.followUp(sid, p, t.extra); err == nil {
+			if body, est, err = s.followUp(sid, p, t.extra); err == nil {
 				continue
 			}
 			s.logf("fold %s: %v; ending the turn", sid, err)
@@ -327,18 +330,47 @@ func (s *Server) send(r *http.Request, body []byte) (*http.Response, error) {
 	return s.client.Do(req)
 }
 
-// followUp 은 다시 물을 본문: 지금 상태로 접은 대화 + 고리가 덧붙인 메시지. 방금 접은 구간이 바로 반영된다.
-func (s *Server) followUp(sid string, p *plan, extra []json.RawMessage) ([]byte, error) {
+// followUp 은 다시 물을 본문과 그 추정 토큰: 지금 상태로 접은 대화 + 고리가 덧붙인 메시지. 방금 접은 구간이 바로
+// 반영된다. 쪽지는 다시 붙이지 않는다.
+func (s *Server) followUp(sid string, p *plan, extra []json.RawMessage) ([]byte, int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st, err := loadState(s.statePath(sid))
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	st.number(p.msgs, false)
+	c := newConv(p.msgs, st)
+	est := c.est()
+	for _, m := range extra {
+		est += len(m) / 4
+	}
 	top := slices.Clone(p.top)
-	top.set("messages", joinArr(append(newConv(p.msgs, st).view(), extra...)))
-	return top.bytes(), nil
+	top.set("messages", joinArr(append(c.view(), extra...)))
+	return top.bytes(), est, nil
+}
+
+// recordUsage 는 상류가 알려준 입력 크기를 남긴다(다음 요청의 쪽지 판정에 쓴다). 못 남겨도 대화에는 지장이 없다.
+func (s *Server) recordUsage(sid, key string, usage obj, est int) {
+	input := 0
+	for _, k := range []string{"input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"} {
+		input += max(0, usage.int(k))
+	}
+	if input == 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	path := s.statePath(sid)
+	st, err := loadState(path)
+	if err != nil {
+		return
+	}
+	ln := st.lane(key)
+	ln.Input, ln.Est = input, est
+	if err := st.save(path); err != nil {
+		s.logf("fold %s: %v", sid, err)
+	}
 }
 
 func (s *Server) originalPath(sid, blockID string) string {
@@ -396,6 +428,7 @@ func (s *Server) runTool(sid string, p *plan, name, input string) (result string
 			return "[Compression FAILED: the proxy could not store the original messages (" + err.Error() + "). Nothing was folded.]"
 		}
 	}
+	st.lane(p.lane).Shown = 0 // 접었으면 쪽지 기준을 지운다: 접을 것이 다시 쌓이면 바로 보인다
 	if err := st.save(path); err != nil {
 		return "[Compression FAILED: the proxy could not save its state (" + err.Error() + "). Nothing was folded.]"
 	}

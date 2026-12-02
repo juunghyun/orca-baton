@@ -38,6 +38,14 @@ type lane struct {
 	Shown int `json:"shown"` // 쪽지를 마지막으로 보였을 때의 크기. 0 이면 기준 없음
 }
 
+// lane 은 대화(첫 메시지 해시)의 크기 기록. 없으면 만든다.
+func (st *state) lane(key string) *lane {
+	if st.Lanes[key] == nil {
+		st.Lanes[key] = &lane{}
+	}
+	return st.Lanes[key]
+}
+
 func (s *Server) statePath(sid string) string { return filepath.Join(s.stateDir, sid+".json") }
 
 func loadState(path string) (*state, error) {
