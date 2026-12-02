@@ -17,6 +17,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -40,6 +41,9 @@ type Server struct {
 	proxy    *httputil.ReverseProxy
 	client   *http.Client
 	logf     func(format string, args ...any)
+	// shortcut: 세션 상태를 읽고 고치고 쓰는 구간을 프로세스 전체 잠금 하나로 막는다(상류 호출 중에는 잡지 않는다).
+	// 세션이 아주 많아져 서로 기다리게 되면 세션별 잠금으로 바꾼다.
+	mu sync.Mutex
 }
 
 // New 는 upstream(예: https://api.anthropic.com)으로 넘기는 프록시를 만든다. 상태는 stateDir 아래에 둔다.
@@ -71,6 +75,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprintf(w, `{"ok":true,"pid":%d,"version":%q}`+"\n", os.Getpid(), Version)
 		return
+	}
+	if r.Method == http.MethodPost && r.URL.Path == "/v1/messages" && r.Header.Get("Content-Encoding") == "" {
+		// 세션 ID 가 없거나 파일 이름으로 못 쓸 값이면 접지 않고 그대로 넘긴다.
+		if sid := r.Header.Get(sessionHeader); validSID(sid) {
+			s.messages(w, r, sid)
+			return
+		}
 	}
 	s.proxy.ServeHTTP(w, r)
 }

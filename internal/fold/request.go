@@ -1,0 +1,102 @@
+package fold
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+)
+
+const maxBody = 64 << 20 // Anthropic 의 요청 한도(32MB)보다 넉넉하게
+
+const (
+	compressTool   = "compress"
+	decompressTool = "decompress"
+)
+
+// messages 는 세션 ID 가 붙은 POST /v1/messages 를 처리한다. 다시 쓸 수 없거나 다시 쓰다 실패하면
+// 받은 본문 그대로 넘긴다: 접기가 고장 나도 대화는 이어져야 한다.
+func (s *Server) messages(w http.ResponseWriter, r *http.Request, sid string) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
+	if err != nil {
+		http.Error(w, "baton-fold: could not read the request body", http.StatusBadRequest)
+		return
+	}
+	if len(body) > maxBody {
+		http.Error(w, "baton-fold: request body too large", http.StatusRequestEntityTooLarge)
+		return
+	}
+	out, err := s.rewrite(sid, body)
+	if err != nil {
+		s.logf("fold %s: %v; request passed through unchanged", sid, err)
+	}
+	if out == nil {
+		out = body
+	}
+	r.Body = io.NopCloser(bytes.NewReader(out))
+	r.ContentLength = int64(len(out))
+	s.proxy.ServeHTTP(w, r)
+}
+
+// rewrite 는 상류로 보낼 본문을 만든다. nil 이면 손대지 않는다.
+func (s *Server) rewrite(sid string, body []byte) (out []byte, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			out, err = nil, fmt.Errorf("panic: %v", p)
+		}
+	}()
+	top, perr := parseObj(body)
+	if perr != nil {
+		return nil, nil
+	}
+	rawMsgs, ok := top.get("messages")
+	if _, threaded := top.get("thread"); !ok || threaded {
+		return nil, nil // 서버 쪽 스레드는 새 메시지만 실려 온다: 접을 대상이 없다
+	}
+	msgs, perr := parseMessages(rawMsgs)
+	if perr != nil || len(msgs) == 0 {
+		return nil, nil
+	}
+	// 도구 없는 요청(제목 짓기, 한도 확인 같은 곁가지)은 번호를 쓰지 않는다.
+	if n, clash := clientTools(top); n == 0 || clash {
+		return nil, nil
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	path := s.statePath(sid)
+	st, err := loadState(path)
+	if err != nil {
+		return nil, err
+	}
+	if st.number(msgs, true) {
+		// 저장하지 못한 번호는 쓰지 않는다: 다음 턴에 다른 번호가 나가면 모델이 본 번호와 어긋난다.
+		if err := st.save(path); err != nil {
+			return nil, err
+		}
+	}
+	view := make([]json.RawMessage, len(msgs))
+	for i, m := range msgs {
+		view[i] = m.tagged()
+	}
+	top.set("messages", joinArr(view))
+	return top.bytes(), nil
+}
+
+// clientTools 는 클라이언트 도구 수와, 우리 도구와 이름이 겹치는지를 돌려준다.
+func clientTools(top obj) (n int, clash bool) {
+	raw, _ := top.get("tools")
+	var tools []struct {
+		Name string `json:"name"`
+	}
+	if json.Unmarshal(raw, &tools) != nil {
+		return 0, false
+	}
+	for _, t := range tools {
+		if t.Name == compressTool || t.Name == decompressTool {
+			clash = true
+		}
+	}
+	return len(tools), clash
+}

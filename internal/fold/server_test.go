@@ -34,6 +34,12 @@ func (u *fakeUpstream) seen() []seen {
 // newProxy 는 가짜 상류와 그 앞의 프록시를 띄운다. 상태 폴더는 시험용 임시 폴더.
 func newProxy(t *testing.T, reply func(n int, w http.ResponseWriter, r *http.Request)) (*httptest.Server, *fakeUpstream) {
 	t.Helper()
+	return newProxyIn(t, t.TempDir(), reply)
+}
+
+// newProxyIn 은 상태 폴더를 정해서 띄운다. 같은 폴더로 다시 띄우면 프록시를 재시작한 것과 같다.
+func newProxyIn(t *testing.T, stateDir string, reply func(n int, w http.ResponseWriter, r *http.Request)) (*httptest.Server, *fakeUpstream) {
+	t.Helper()
 	up := &fakeUpstream{reply: reply}
 	up.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
@@ -44,7 +50,7 @@ func newProxy(t *testing.T, reply func(n int, w http.ResponseWriter, r *http.Req
 		up.reply(n, w, r)
 	}))
 	t.Cleanup(up.Close)
-	s, err := New(up.URL, t.TempDir())
+	s, err := New(up.URL, stateDir)
 	if err != nil {
 		t.Fatal(err)
 	}
