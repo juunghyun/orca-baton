@@ -20,6 +20,9 @@ import (
 // 컨텍스트 접기(실험 기능): 계정에 fold 를 켜면 claude 의 API 요청이 baton-fold 프록시를 거친다.
 // 프록시는 baton 과 다른 프로세스다. 띄우지 못하거나 죽어도 baton 과 claude 는 그대로 돈다.
 
+// foldStartWait: 새로 띄운 baton-fold 가 답하기를 기다리는 시간.
+var foldStartWait = 3 * time.Second
+
 func foldURL() string {
 	port := fold.DefaultPort
 	if n, err := strconv.Atoi(os.Getenv("BATON_FOLD_PORT")); err == nil && n > 0 {
@@ -101,11 +104,11 @@ func ensureFold() (string, error) {
 		return "", err
 	}
 	go cmd.Wait() // 좀비를 남기지 않는다. 다른 탭이 먼저 포트를 잡았으면 이쪽은 바로 끝난다
-	for range 60 {
+	// 포트를 쥐고 답하지 않는 프로세스가 있어도 claude 실행을 foldStartWait 넘게 붙잡지 않는다.
+	for deadline := time.Now().Add(foldStartWait); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
 		if foldPID(url) != 0 {
 			return url, nil
 		}
-		time.Sleep(50 * time.Millisecond)
 	}
 	return "", fmt.Errorf(L("baton-fold didn't come up on %s (see %s)", "baton-fold 가 %s 에서 뜨지 않았습니다 (%s 참고)"), url, tilde(logf.Name()))
 }
@@ -145,7 +148,9 @@ func watchFold(done <-chan struct{}) {
 		case <-done:
 			return
 		case <-t.C:
-			ensureFold()
+			if _, err := ensureFold(); err != nil {
+				return // 다시 띄울 수 없으면 그만둔다: 계속하면 5초마다 실패한 프로세스와 로그만 쌓인다
+			}
 		}
 	}
 }

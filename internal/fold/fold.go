@@ -202,6 +202,19 @@ func parseCompress(content string) ([]foldEntry, error) {
 		} else if s := singleRE.FindStringSubmatch(line); s != nil && len(out) == 0 {
 			m, rest = []string{"", s[1], s[1]}, s[2] // 첫 줄에 번호가 하나뿐이면 그 메시지 하나
 		}
+		lo, hi := 0, 0
+		if m != nil {
+			lo, _ = strconv.Atoi(m[1])
+			hi, _ = strconv.Atoi(m[2])
+			if lo > hi {
+				lo, hi = hi, lo
+			}
+			// 앞에 나온 구간과 겹치는 번호로 시작하는 줄은 머리줄이 아니다: 요약이 자기 구간의 번호를 인용한 것이다
+			// (한 호출의 구간은 서로 겹칠 수 없다). 머리줄로 보면 요약이 그 줄에서 잘린다.
+			if slices.ContainsFunc(out, func(e foldEntry) bool { return lo <= e.hi && hi >= e.lo }) {
+				m = nil
+			}
+		}
 		if m == nil {
 			if len(out) == 0 {
 				return nil, fmt.Errorf("content must start with a header line 'mNNNNN–mNNNNN optional topic', got %q", cut(line, 60))
@@ -210,11 +223,6 @@ func parseCompress(content string) ([]foldEntry, error) {
 			continue
 		}
 		flush()
-		lo, _ := strconv.Atoi(m[1])
-		hi, _ := strconv.Atoi(m[2])
-		if lo > hi {
-			lo, hi = hi, lo
-		}
 		out = append(out, foldEntry{lo: lo, hi: hi, topic: cut(strings.Trim(rest, " \t:—–-"), 80)})
 	}
 	flush()
@@ -436,7 +444,12 @@ func (c *conv) decompress(blockID string, load func(id string) (json.RawMessage,
 	if b == nil {
 		return fmt.Sprintf("[decompress FAILED: block %q not found. Active blocks: %s]", cut(blockID, 20), strings.Join(active, ", ")), false
 	}
-	if _, _, here := c.span(b); here {
+	if i, _, here := c.span(b); here {
+		if by := c.cover[i]; !b.Active && by != nil {
+			// 더 큰 블록에 삼켜진 블록: 원문은 그 블록 아래 접혀 있다
+			return fmt.Sprintf("[Block %s was merged into block %s (%s), which is still folded. To bring those messages back, call decompress %s.]",
+				b.ID, by.ID, by.label(), by.ID), false
+		}
 		if !b.Active {
 			return fmt.Sprintf("[Block %s is already restored — %s are visible in the conversation.]", b.ID, b.label()), false
 		}

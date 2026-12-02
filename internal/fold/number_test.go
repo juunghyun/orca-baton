@@ -160,3 +160,14 @@ func TestRequestsLeftAlone(t *testing.T) {
 		t.Fatalf("broken state: body=%s file=%s", up.seen()[len(cases)].Body, b)
 	}
 }
+
+// 번호표의 크기는 cache_control 이 옮겨 다녀도 같아야 한다: 달라지면 그 메시지부터 캐시 접두사가 깨진다.
+func TestTagIgnoresCacheControl(t *testing.T) {
+	plain := `{"role":"user","content":[{"type":"search_result","source":"s","title":"t","content":[{"type":"text","text":"` + strings.Repeat("a", 3990) + `"}]}]}`
+	marked := strings.Replace(plain, `"title":"t"`, `"title":"t","cache_control":{"type":"ephemeral","ttl":"1h"}`, 1)
+	a, err := parseMessages(json.RawMessage("[" + plain + "]"))
+	b, err2 := parseMessages(json.RawMessage("[" + marked + "]"))
+	if err != nil || err2 != nil || a[0].hash != b[0].hash || a[0].tokens != b[0].tokens || a[0].chars != b[0].chars {
+		t.Fatalf("cache_control changed the size: %d/%d tokens, %d/%d chars", a[0].tokens, b[0].tokens, a[0].chars, b[0].chars)
+	}
+}

@@ -136,7 +136,7 @@ and guarantees thinking blocks are never touched (bili #1960).
 ### 4–5. Tools and rules
 
 - The two tool definitions are appended after the client's tools (bili `src/server/inject.ts:82-94`).
-  If the client already has a tool with one of these names the request gets the view only.
+  If the client already has a tool with one of these names the request is forwarded untouched.
 - The rules prompt is appended to `system`: as a new last text block without `cache_control` when
   `system` is an array, joined with `\n\n---\n\n` when it is a string
   (bili `src/util.ts:716-726`). It is a constant, so the system prompt is byte-identical every turn.
@@ -185,7 +185,9 @@ it, so it is never part of a later request (bili `src/server/prepare-anthropic.t
 ## compress
 
 Input is one string, as in bili (`kernel/src/compress-tools.ts:94-110`): one or more entries, each a
-header line `m00150–m00220 optional topic` followed by that range's summary.
+header line `m00150–m00220 optional topic` followed by that range's summary. A later line that
+starts with a range overlapping an entry already read is summary text, not a new header: summaries
+quote refs of their own range, and ranges in one call cannot overlap anyway.
 
 For each entry:
 
@@ -233,6 +235,7 @@ one in the same turn) the original messages are back in their place, because the
 sending them all along.
 
 If the originals are no longer in the incoming history, the stored copy is returned as text instead.
+A block that was consumed by a larger one answers with the id of the block that now covers it.
 
 bili's `decompress` is a stateless read: it returns the original text and leaves the view folded
 (`src/decompress-shared.ts:151-156`, `:247-284`). In this proxy that text would vanish with the
@@ -268,8 +271,9 @@ request. The status line stays in the client's transcript as ordinary assistant 
 Failures:
 
 - First upstream response not `200` / not SSE: passed through as is.
-- A follow-up request fails: the client stream ends with an SSE `error` event carrying the upstream
-  error. Work already folded stays folded.
+- A follow-up request fails, or its response is cut off: the client stream ends with an SSE `error`
+  event (the upstream error when there is one); a half-received event is dropped. Work already
+  folded stays folded.
 - A response the proxy cannot replay (unknown block or delta type) is not followed up; the turn ends.
 
 ## State
@@ -303,10 +307,26 @@ account, so numbers and blocks carry over.
 
 - Everything before a fold point is byte-identical from turn to turn: untouched parts are copied
   raw, and tags, summaries, tool definitions and the rules prompt are deterministic.
-- The client's `cache_control` markers are never moved or removed. The proxy adds none of its own.
+- The client's `cache_control` markers on messages that stay visible are never moved or removed,
+  and the proxy adds none of its own. A marker inside a folded range goes away with the range;
+  Claude Code puts its markers on the newest messages, which are protected.
 - A tag is appended after the client's last block of a message, so a breakpoint on that block still
   ends the same cached prefix.
 - A new fold changes the prefix from the fold point on, once.
+
+## Known limits
+
+- **The port is trusted.** baton treats whatever answers the health check on `127.0.0.1:<port>` as
+  `baton-fold`, and Claude Code then sends its requests, with your login, to that port. Another
+  local user who binds the port first would receive them. Do not turn fold on on a Mac you share
+  with accounts you do not trust.
+- **One proxy for every tab.** The first tab that needs the proxy starts it, with that shell's
+  environment (`BATON_FOLD_UPSTREAM`, `BATON_FOLD_WINDOW`); later tabs attach to it as it is.
+- **Repeated messages.** Two messages with identical content are told apart by their order
+  (`_n`). If the client rewrites the earlier one, the later one takes over its number.
+- **Chained responses count once.** The usage the client sees for a turn that folded is the last
+  upstream response's, so the client's cost display undercounts output tokens for that turn.
+- Not exercised against the real API: everything here was tested against a fake upstream.
 
 ## Different from bili
 
@@ -324,6 +344,7 @@ account, so numbers and blocks carry over.
 | Non-streaming | has its own loop | view only, no tools |
 | Server-side threads | declines the beta | passes the request through unfolded |
 | Request bytes | re-serialised | untouched parts copied raw |
+| Range line inside a summary | starts a new entry | summary text when it overlaps an earlier entry |
 
 ## Not implemented
 

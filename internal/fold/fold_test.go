@@ -125,6 +125,10 @@ func TestCompressFoldsARangeIntoOneSummary(t *testing.T) {
 		t.Fatalf("b1 must be consumed by b2: %+v %+v", st.Blocks[0], st.Blocks[1])
 	}
 
+	// 삼켜진 블록을 펴 달라고 하면, 그 자리를 지금 덮고 있는 블록을 알려준다(보인다고 답하면 안 된다).
+	if res, changed := c.decompress("b1", nil); changed || !strings.Contains(res, "decompress b2") || strings.Contains(res, "visible") {
+		t.Fatalf("decompress of a consumed block: %s", res)
+	}
 	// decompress 는 블록을 끈다: 원문이 제자리에 돌아온다. 삼켜진 b1 은 꺼진 채다.
 	res, changed := c.decompress(" B2 ", nil)
 	if !changed || !strings.HasPrefix(res, "[Block b2 restored: m00002–m00010 (9 messages") {
@@ -167,9 +171,9 @@ func TestCompressRefusals(t *testing.T) {
 func TestCompressBatchAndSeparators(t *testing.T) {
 	st := freshState(t)
 	c := newTestConv(t, st, story())
-	// 한 호출에 두 구간. 뒤 구간은 번호가 뒤집혀 있고 구분자가 다르다. 셋째는 첫째와 겹쳐 건너뛴다.
-	res, orig := c.compress("m00002–m00006 first\n"+okSummary+"\nM00010..m00007\n# Second topic\n"+okSummary+"\nm00003 to m00004 dup\n"+okSummary, now)
-	if !strings.HasPrefix(res, "[Compressed m00002–m00006, m00007–m00010 → 2 block(s)") || !strings.Contains(res, "Skipped m00003–m00004") || len(orig) != 2 {
+	// 한 호출에 두 구간. 뒤 구간은 번호가 뒤집혀 있고 구분자가 다르다.
+	res, orig := c.compress("m00002 to m00006 first\n"+okSummary+"\nM00010..m00007\n# Second topic\n"+okSummary, now)
+	if !strings.HasPrefix(res, "[Compressed m00002–m00006, m00007–m00010 → 2 block(s)") || len(orig) != 2 {
 		t.Fatalf("result: %s", res)
 	}
 	if got := shape(c.view()); got != "m00001 b1: m00002–m00006 b2: m00007–m00010 m00011 t4 m00013" {
@@ -178,11 +182,32 @@ func TestCompressBatchAndSeparators(t *testing.T) {
 	if st.Blocks[1].Topic != "Second topic" {
 		t.Fatalf("topic falls back to the summary's first line: %q", st.Blocks[1].Topic)
 	}
+	// 번호는 안 겹쳐도 넓힌 구간이 겹치면 건너뛴다(m00005 는 t2 의 결과라 호출 m00004 까지 넓어진다).
+	c = newTestConv(t, freshState(t), story())
+	res, _ = c.compress("m00002–m00004 calls\n"+okSummary+"\nm00005–m00009 rest\n"+okSummary, now)
+	if !strings.HasPrefix(res, "[Compressed m00002–m00005 → 1 block(s)") || !strings.Contains(res, "Skipped m00005–m00009") {
+		t.Fatalf("overlap after widening: %s", res)
+	}
 	// 줄바꿈을 글자 그대로(\n) 보낸 호출도 받는다.
 	st2 := freshState(t)
 	c2 := newTestConv(t, st2, story())
 	if res, _ := c2.compress(`m00002–m00006 first\n`+okSummary, now); !strings.HasPrefix(res, "[Compressed m00002–m00006") {
 		t.Fatalf("escaped newline: %s", res)
+	}
+}
+
+// 요약 본문에는 구간 번호로 시작하는 줄이 올 수 있다(규칙 글이 앵커로 번호를 적으라고 한다).
+// 이미 나온 구간과 겹치는 번호는 새 머리줄이 아니라 그 요약의 일부다.
+func TestCompressSummaryMayQuoteRanges(t *testing.T) {
+	st := freshState(t)
+	c := newTestConv(t, st, story())
+	body := okSummary + "\nm00003–m00004 tried ls twice, second run was the useful one\n- m00005: the listing itself"
+	res, _ := c.compress("m00002–m00006 exploring\n"+body+"\nm00008–m00010 second\n"+okSummary, now)
+	if !strings.HasPrefix(res, "[Compressed m00002–m00006, m00008–m00010 → 2 block(s)") || strings.Contains(res, "Skipped") {
+		t.Fatalf("result: %s", res)
+	}
+	if st.Blocks[0].Summary != body || st.Blocks[1].Summary != okSummary {
+		t.Fatalf("the quoted range must stay inside the first summary:\n%q", st.Blocks[0].Summary)
 	}
 }
 
@@ -199,7 +224,7 @@ func TestProtectedZoneAndPairs(t *testing.T) {
 		t.Fatalf("protected: %v", prot)
 	}
 
-	// 최근 구역이 5,000 토큰에 못 미치면 더 뒤로 넓어지고, 걸린 도구 짝은 통째로 보호된다.
+	// 최근 구역이 5,000 토큰에 못 미치면 더 뒤로 넓어진다(이 대화는 전부 합쳐도 5,000 토큰이 안 된다).
 	msgs := story()
 	msgs[12] = toolRes("t4", 400)
 	c = newTestConv(t, freshState(t), msgs)
@@ -211,6 +236,19 @@ func TestProtectedZoneAndPairs(t *testing.T) {
 	}
 	if !slices.Equal(prot, []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13}) {
 		t.Fatalf("small tail must extend the zone back to 5,000 tokens: %v", prot)
+	}
+
+	// 최근 3개의 경계가 도구 호출과 결과 사이에 걸리면 호출까지 보호한다(m00009 가 t3 의 결과, m00008 이 호출).
+	msgs = append(story()[:10], userText(strings.Repeat("q", 24000)))
+	c = newTestConv(t, freshState(t), msgs)
+	prot = nil
+	for i, p := range c.prot {
+		if p {
+			prot = append(prot, c.msgs[i].ref)
+		}
+	}
+	if !slices.Equal(prot, []int{1, 8, 9, 10, 11}) {
+		t.Fatalf("a protected tool result must protect its call: %v", prot)
 	}
 
 	// system 역할 메시지는 접지 않고, 구간은 거기서 잘린다.

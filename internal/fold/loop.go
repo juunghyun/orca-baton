@@ -57,6 +57,7 @@ type round struct {
 	realTool bool // 클라이언트가 실행할 도구 호출이 있다
 	opaque   bool // 다시 보낼 수 없는 블록·조각이 있다(모르는 종류)
 	failed   bool // 상류가 error 이벤트를 보냈다
+	stopped  bool // message_stop 까지 받았다
 	usage    obj  // message_start 의 usage
 	delta    obj  // message_delta
 	again    bool // 결과를 붙여 다시 물어야 한다
@@ -77,6 +78,7 @@ func (s *Server) converse(w http.ResponseWriter, r *http.Request, sid string, p 
 		res, err := s.send(r, body)
 		if err != nil {
 			if n == 1 {
+				s.logf("fold %s: upstream request failed: %v", sid, err)
 				http.Error(w, "baton-fold: upstream request failed: "+err.Error(), http.StatusBadGateway)
 			} else {
 				t.fail(nil, "the follow-up request failed: "+err.Error())
@@ -102,8 +104,13 @@ func (s *Server) converse(w http.ResponseWriter, r *http.Request, sid string, p 
 		res.Body.Close()
 		s.recordUsage(sid, p.lane, rd.usage, est)
 		if !rd.again {
-			if n > 1 && rd.delta == nil && !rd.failed {
+			// 재요청 응답이 도중에 끊겼으면 이어 붙인 스트림을 프록시가 끝맺는다. 첫 응답은 상류가 준 그대로다.
+			switch {
+			case n == 1 || rd.failed:
+			case rd.delta == nil:
 				t.fail(nil, "the follow-up response ended early")
+			case !rd.stopped:
+				t.write(sseEvent("message_stop", []byte(`{"type":"message_stop"}`)))
 			}
 			return
 		}
@@ -128,7 +135,8 @@ func (t *turn) relay(body io.Reader, first bool) *round {
 	in := &sseReader{bufio.NewReaderSize(body, 64<<10)}
 	for {
 		ev, err := in.next()
-		if ev != nil {
+		// 중간에 끊긴 이벤트: 첫 응답이면 상류가 준 그대로 넘기고, 재요청 응답이면 버린다(뒤에 붙일 이벤트가 깨진다).
+		if ev != nil && (err == nil || first) {
 			t.handle(rd, ev, first)
 		}
 		if err != nil {
@@ -213,6 +221,7 @@ func (t *turn) handle(rd *round, ev *event, first bool) {
 			t.write(rd.closing("", true))
 		}
 	case typ == "message_stop":
+		rd.stopped = true
 		if !rd.again {
 			t.write(ev.raw)
 		}

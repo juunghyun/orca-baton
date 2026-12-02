@@ -97,6 +97,7 @@ func (m *msg) analyze() {
 		}
 		typ, _ := bm["type"].(string)
 		tok, tool := 0, false
+		delete(bm, "cache_control") // 해시에도 크기에도 넣지 않는다: 번호표의 tokens 값이 턴마다 달라지면 안 된다
 		switch typ {
 		case "thinking":
 			m.tokens += estTokens(str(bm["thinking"]))
@@ -140,7 +141,6 @@ func (m *msg) analyze() {
 		if tool {
 			m.toolTokens += tok
 		}
-		delete(bm, "cache_control")
 		canon, _ := json.Marshal(bm) // 키를 정렬해 쓰므로 키 순서가 달라도 같은 해시
 		h.Write([]byte{0})
 		h.Write(canon)

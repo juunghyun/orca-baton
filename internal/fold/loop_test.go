@@ -285,3 +285,42 @@ func TestLoopEdges(t *testing.T) {
 		t.Fatalf("unreplayable response: %d requests, %q %v", len(up.seen()), blocks, delta)
 	}
 }
+
+// 재요청 응답이 이벤트 중간에 끊겨도 클라이언트가 받는 것은 온전한 이벤트들이고, 끝은 error 이벤트다.
+func TestLoopFollowUpCutMidEvent(t *testing.T) {
+	call := compressInput("m00002–m00006 exploring\n" + okSummary)
+	events := func(stream string) []string {
+		t.Helper()
+		if !strings.HasSuffix(stream, "\n\n") {
+			t.Fatalf("stream must end on an event boundary:\n%q", stream[max(0, len(stream)-200):])
+		}
+		var names []string
+		for _, chunk := range strings.Split(strings.TrimSuffix(stream, "\n\n"), "\n\n") {
+			name, data, ok := strings.Cut(chunk, "\ndata: ")
+			if !ok || !json.Valid([]byte(data)) {
+				t.Fatalf("broken SSE event %q", chunk)
+			}
+			names = append(names, strings.TrimPrefix(name, "event: "))
+		}
+		return names
+	}
+	// 1) 블록 내용 중간에서 끊긴다.
+	px, _ := newProxy(t, script(
+		msgStart("msg_1", 900)+toolBlk(0, "toolu_c1", "compress", call)+msgEnd("tool_use", 9),
+		msgStart("msg_2", 500)+sse("content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`)+
+			"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_d",
+	))
+	_, stream := send(t, px, convo(story()...))
+	if names := events(stream); names[len(names)-1] != "error" || strings.Count(stream, "content_block_delta") != 2 {
+		t.Fatalf("a cut follow-up must end with a clean error event: %v", names)
+	}
+	// 2) message_delta 까지 오고 message_stop 앞에서 끊긴다: 턴은 정상으로 닫는다.
+	px, _ = newProxy(t, script(
+		msgStart("msg_1", 900)+toolBlk(0, "toolu_c1", "compress", call)+msgEnd("tool_use", 9),
+		msgStart("msg_2", 500)+textBlk(0, "done")+sse("message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":3}}`),
+	))
+	_, stream = send(t, px, convo(story()...))
+	if blocks, delta := readTurn(t, stream); len(blocks) != 2 || delta["stop_reason"] != "end_turn" {
+		t.Fatalf("turn cut before message_stop: %q %v", blocks, delta)
+	}
+}

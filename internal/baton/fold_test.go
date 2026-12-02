@@ -194,3 +194,31 @@ func TestFoldStateSurvivesSwap(t *testing.T) {
 		t.Fatalf("state file mode: %v %v", fi, err)
 	}
 }
+
+// 포트를 쥐고 답하지 않는 프로세스가 있어도 claude 실행을 오래 붙잡지 않는다.
+func TestEnsureFoldGivesUpQuickly(t *testing.T) {
+	newSandbox(t)
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			defer c.Close() // 받기만 하고 답하지 않는다
+		}
+	}()
+	t.Setenv("BATON_FOLD_BIN", foldBinary)
+	t.Setenv("BATON_FOLD_PORT", fmt.Sprint(l.Addr().(*net.TCPAddr).Port))
+	old := foldStartWait
+	foldStartWait = 600 * time.Millisecond
+	defer func() { foldStartWait = old }()
+	start := time.Now()
+	if url, err := ensureFold(); err == nil || time.Since(start) > 3*time.Second {
+		t.Fatalf("want a quick failure, got %q %v after %v", url, err, time.Since(start))
+	}
+}
