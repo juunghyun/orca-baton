@@ -70,7 +70,7 @@ func TestNumbersSurviveTurnsAndRestarts(t *testing.T) {
 	if got := sentMessages(t, up.seen()[0].Body); !slices.Equal(got, want) {
 		t.Fatalf("turn 1\n got %q\nwant %q", got, want)
 	}
-	if !strings.HasPrefix(up.seen()[0].Body, `{"model":"claude-x","max_tokens":100,"stream":true,"tools":`+testTools+`,"messages":[`) {
+	if !strings.HasPrefix(up.seen()[0].Body, `{"model":"claude-x","max_tokens":100,"stream":true,"tools":`+testTools[:len(testTools)-1]+`,{"name":"compress",`) {
 		t.Fatalf("top-level keys and tools must keep their bytes and order:\n%s", up.seen()[0].Body)
 	}
 

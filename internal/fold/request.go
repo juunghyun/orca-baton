@@ -27,23 +27,27 @@ func (s *Server) messages(w http.ResponseWriter, r *http.Request, sid string) {
 		http.Error(w, "baton-fold: request body too large", http.StatusRequestEntityTooLarge)
 		return
 	}
-	out, err := s.rewrite(sid, body)
+	p, err := s.rewrite(sid, body)
 	if err != nil {
 		s.logf("fold %s: %v; request passed through unchanged", sid, err)
 	}
-	if out == nil {
-		out = body
+	if p != nil && p.loop {
+		s.converse(w, r, sid, p)
+		return
 	}
-	r.Body = io.NopCloser(bytes.NewReader(out))
-	r.ContentLength = int64(len(out))
+	if p != nil {
+		body = p.body
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	r.ContentLength = int64(len(body))
 	s.proxy.ServeHTTP(w, r)
 }
 
-// rewrite 는 상류로 보낼 본문을 만든다. nil 이면 손대지 않는다.
-func (s *Server) rewrite(sid string, body []byte) (out []byte, err error) {
+// rewrite 는 상류로 보낼 요청을 만든다. nil 이면 손대지 않는다.
+func (s *Server) rewrite(sid string, body []byte) (p *plan, err error) {
 	defer func() {
-		if p := recover(); p != nil {
-			out, err = nil, fmt.Errorf("panic: %v", p)
+		if r := recover(); r != nil {
+			p, err = nil, fmt.Errorf("panic: %v", r)
 		}
 	}()
 	top, perr := parseObj(body)
@@ -83,8 +87,18 @@ func (s *Server) rewrite(sid string, body []byte) (out []byte, err error) {
 			return nil, err
 		}
 	}
+	p = &plan{msgs: msgs}
+	// 도구와 규칙은 응답을 가로챌 수 있는 요청(도구가 있는 스트리밍)에만 끼운다.
+	if stream, _ := top.get("stream"); nTools > 0 && string(bytes.TrimSpace(stream)) == "true" {
+		p.loop = true
+		tools, _ := top.get("tools")
+		top.set("tools", withTools(tools))
+		system, _ := top.get("system")
+		top.set("system", withRules(system))
+	}
 	top.set("messages", joinArr(c.view()))
-	return top.bytes(), nil
+	p.top, p.body = top, top.bytes()
+	return p, nil
 }
 
 // clientTools 는 클라이언트 도구 수와, 우리 도구와 이름이 겹치는지를 돌려준다.
