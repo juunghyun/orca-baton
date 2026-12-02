@@ -58,8 +58,8 @@ func (s *Server) rewrite(sid string, body []byte) (out []byte, err error) {
 	if perr != nil || len(msgs) == 0 {
 		return nil, nil
 	}
-	// 도구 없는 요청(제목 짓기, 한도 확인 같은 곁가지)은 번호를 쓰지 않는다.
-	if n, clash := clientTools(top); n == 0 || clash {
+	nTools, clash := clientTools(top)
+	if clash {
 		return nil, nil
 	}
 
@@ -70,17 +70,20 @@ func (s *Server) rewrite(sid string, body []byte) (out []byte, err error) {
 	if err != nil {
 		return nil, err
 	}
-	if st.number(msgs, true) {
+	// 도구 없는 요청(제목 짓기, 한도 확인 같은 곁가지)에는 새 번호를 주지 않는다. 다만 접힌 대화와 같은 기록을
+	// 실어 온 요청이면 같은 모습으로 접어 보낸다: 본 대화가 들어가는 창을 넘기지 않게.
+	minted := st.number(msgs, nTools > 0)
+	c := newConv(msgs, st)
+	if nTools == 0 && !c.folded() {
+		return nil, nil
+	}
+	if minted {
 		// 저장하지 못한 번호는 쓰지 않는다: 다음 턴에 다른 번호가 나가면 모델이 본 번호와 어긋난다.
 		if err := st.save(path); err != nil {
 			return nil, err
 		}
 	}
-	view := make([]json.RawMessage, len(msgs))
-	for i, m := range msgs {
-		view[i] = m.tagged()
-	}
-	top.set("messages", joinArr(view))
+	top.set("messages", joinArr(c.view()))
 	return top.bytes(), nil
 }
 
