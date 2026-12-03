@@ -248,8 +248,8 @@ func TestLoopEdges(t *testing.T) {
 		msgStart("msg_1", 900) + toolBlk(0, "toolu_c1", "compress", call) + toolBlk(1, "toolu_b1", "Bash", `{"command":"ls"}`) + msgEnd("tool_use", 9),
 		// 2) 첫 응답이 오류면 그대로 돌려준다.
 		jsonErr(401, `{"type":"error","error":{"type":"authentication_error","message":"bad key"}}`),
-		// 3) decompress, 그리고 재요청이 오류로 끝난다.
-		msgStart("msg_3", 900) + toolBlk(0, "toolu_d1", "decompress", `{"blockId":"b1"}`) + msgEnd("tool_use", 9),
+		// 3) decompress(restore), 그리고 재요청이 오류로 끝난다.
+		msgStart("msg_3", 900) + toolBlk(0, "toolu_d1", "decompress", `{"blockId":"b1","restore":true}`) + msgEnd("tool_use", 9),
 		jsonErr(529, `{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`),
 		// 4) 다시 보낼 수 없는 블록(모르는 종류)이 섞인 응답: 다시 묻지 않고 턴을 닫는다.
 		msgStart("msg_5", 900) + sse("content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"mystery","data":"?"}}`) +
@@ -276,13 +276,48 @@ func TestLoopEdges(t *testing.T) {
 		t.Fatalf("failed follow-up must end with an SSE error:\n%s", stream)
 	}
 	if got := sentMessages(t, up.seen()[3].Body); len(got) != 15 || strings.Contains(got[1], "[Compressed") {
-		t.Fatalf("after decompress the follow-up carries the original messages again: %d", len(got))
+		t.Fatalf("after a restore the follow-up carries the original messages again: %d", len(got))
 	}
 
 	_, stream = send(t, px, convo(story()...))
 	blocks, delta = readTurn(t, stream)
 	if len(up.seen()) != 5 || len(blocks) != 2 || blocks[0].typ != "mystery" || delta["stop_reason"] != "end_turn" {
 		t.Fatalf("unreplayable response: %d requests, %q %v", len(up.seen()), blocks, delta)
+	}
+}
+
+// decompress 는 원문을 도구 결과와 파일로 돌려줄 뿐, 대화는 접힌 채다: 앞쪽 바이트가 바뀌지 않는다.
+func TestLoopDecompressReadsWithoutUnfolding(t *testing.T) {
+	dir := t.TempDir()
+	px, up := newProxyIn(t, dir, script(
+		msgStart("msg_1", 900)+toolBlk(0, "toolu_c1", "compress", compressInput("m00002–m00006 exploring\n"+okSummary))+msgEnd("tool_use", 9),
+		msgStart("msg_2", 500)+toolBlk(0, "toolu_d1", "decompress", `{"blockId":"b1"}`)+msgEnd("tool_use", 9),
+		msgStart("msg_3", 510)+textBlk(0, "ok")+msgEnd("end_turn", 2),
+	))
+	_, stream := send(t, px, convo(story()...))
+	path := filepath.Join(dir, testSID+".d", "b1.txt")
+	head := "Block b1 content — 5 message(s), ~1.6K tokens, saved to " + path
+	if blocks, _ := readTurn(t, stream); len(blocks) != 3 || blocks[1].text != "\n📤 [fold] "+head+"\n" || blocks[2].text != "ok" {
+		t.Fatalf("client blocks: %q", blocks)
+	}
+	reqs := up.seen()
+	if len(reqs) != 3 {
+		t.Fatalf("want 3 upstream requests, got %d", len(reqs))
+	}
+	before, got := sentMessages(t, reqs[1].Body), sentMessages(t, reqs[2].Body)
+	if len(got) != 13 || !strings.Contains(got[1], "section b1: m00002–m00006]") || strings.Join(got[:11], ",") != strings.Join(before, ",") {
+		t.Fatalf("the follow-up after a read must keep the folded history byte for byte: %d messages", len(got))
+	}
+	if !strings.HasPrefix(got[12], `{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_d1","content":"[`+head+`]\n── m00002 [assistant]\ntool_use Bash: `) ||
+		!strings.Contains(got[12], "The block stays folded.") {
+		t.Fatalf("tool result: %.400s", got[12])
+	}
+	text, err := os.ReadFile(path)
+	if err != nil || !strings.HasPrefix(string(text), "── m00002 [assistant]\n") || !strings.HasSuffix(string(text), "── m00006 [assistant]\nfound it\n") {
+		t.Fatalf("saved text: %v\n%.200s", err, text)
+	}
+	if st, err := loadState(filepath.Join(dir, testSID+".json")); err != nil || len(st.Blocks) != 1 || !st.Blocks[0].Active {
+		t.Fatalf("state: %+v %v", st, err)
 	}
 }
 

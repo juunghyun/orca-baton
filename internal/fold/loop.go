@@ -19,12 +19,13 @@ const maxRounds = 10
 
 // plan 은 다시 쓴 요청 하나.
 type plan struct {
-	body []byte // 상류로 보낼 본문
-	loop bool   // 도구를 끼웠다: 응답에서 compress/decompress 를 가로챈다
-	top  obj    // 다시 쓴 최상위. 재요청 때 messages 만 바꿔 넣는다
-	msgs []*msg // 번호를 붙인 원본 대화
-	lane string // 이 대화의 크기 기록 키(첫 메시지 해시)
-	est  int    // body 에 실은 대화의 추정 토큰
+	body []byte   // 상류로 보낼 본문
+	loop bool     // 도구를 끼웠다: 응답에서 compress/decompress 를 가로챈다
+	top  obj      // 다시 쓴 최상위. 재요청 때 messages 만 바꿔 넣는다
+	msgs []*msg   // 번호를 붙인 원본 대화
+	lane string   // 이 대화의 크기 기록 키(첫 메시지 해시)
+	est  int      // body 에 실은 대화의 추정 토큰
+	rec  usageRec // 사용량 기록에 남길 요청 쪽 값. 재요청 때 followUp 이 크기를 고친다
 }
 
 // turn 은 클라이언트 요청 하나에 대한 응답. 상류 응답 여러 개를 Anthropic 형식의 스트림 하나로 이어 붙인다:
@@ -103,6 +104,9 @@ func (s *Server) converse(w http.ResponseWriter, r *http.Request, sid string, p 
 		rd := t.relay(res.Body, n == 1)
 		res.Body.Close()
 		s.recordUsage(sid, p.lane, rd.usage, est)
+		p.rec.answered(n, rd)
+		s.logUsage(sid, p.rec)
+		p.rec.Nudge = false // 쪽지는 첫 요청에만 붙는다
 		if !rd.again {
 			// 재요청 응답이 도중에 끊겼으면 이어 붙인 스트림을 프록시가 끝맺는다. 첫 응답은 상류가 준 그대로다.
 			switch {
@@ -164,7 +168,8 @@ func (t *turn) handle(rd *round, ev *event, first bool) {
 		b = &block{start: cb, typ: cb.str("type"), client: -1}
 		rd.blocks[idx] = b
 		rd.order = append(rd.order, b)
-		if name := cb.str("name"); b.typ == "tool_use" && (name == compressTool || name == decompressTool) {
+		// 도구를 끼워 보낸 요청에서만 가로챈다(관찰 모드는 top 이 없다: 아무것도 끼우지 않았다).
+		if name := cb.str("name"); t.p.top != nil && b.typ == "tool_use" && (name == compressTool || name == decompressTool) {
 			return
 		}
 		switch b.typ {
@@ -305,7 +310,7 @@ func (t *turn) fail(upstream []byte, msg string) {
 // marker 는 클라이언트에 보이는 영수증 한 줄: 도구 결과의 첫 줄에서 대괄호를 벗긴 것(bili buildVisibilityMarker).
 func marker(name, result string) string {
 	line, _, _ := strings.Cut(strings.TrimSpace(result), "\n")
-	line = cut(strings.TrimSuffix(strings.TrimPrefix(line, "["), "]"), 200)
+	line = cut(strings.TrimSuffix(strings.TrimPrefix(line, "["), "]"), 300) // decompress 의 파일 경로가 잘리지 않을 길이
 	icon := "📦"
 	switch {
 	case strings.Contains(line, "FAILED"):
@@ -350,10 +355,12 @@ func (s *Server) followUp(sid string, p *plan, extra []json.RawMessage) ([]byte,
 	}
 	st.number(p.msgs, false)
 	c := newConv(p.msgs, st)
+	p.rec.measure(c)
 	est := c.est()
 	for _, m := range extra {
 		est += len(m) / 4
 	}
+	p.rec.Est = est
 	top := slices.Clone(p.top)
 	top.set("messages", joinArr(append(c.view(), extra...)))
 	return top.bytes(), est, nil
@@ -397,6 +404,7 @@ func (s *Server) runTool(sid string, p *plan, name, input string) (result string
 	var args struct {
 		Content json.RawMessage `json:"content"`
 		BlockID any             `json:"blockId"`
+		Restore any             `json:"restore"`
 	}
 	if strings.TrimSpace(input) != "" && json.Unmarshal([]byte(input), &args) != nil {
 		return "[" + name + " FAILED: the tool arguments were not valid JSON. Nothing changed.]"
@@ -412,9 +420,17 @@ func (s *Server) runTool(sid string, p *plan, name, input string) (result string
 	st.number(p.msgs, false)
 	c := newConv(p.msgs, st)
 	if name == decompressTool {
-		res, changed := c.decompress(fmt.Sprint(args.BlockID), func(id string) (json.RawMessage, error) {
-			return os.ReadFile(s.originalPath(sid, id))
-		})
+		res, changed := c.decompress(fmt.Sprint(args.BlockID), args.Restore == true || args.Restore == "true",
+			func(id string) (json.RawMessage, error) { return os.ReadFile(s.originalPath(sid, id)) },
+			func(id, text string) string {
+				// 원문을 읽을 수 있는 글로 보관본 옆에 둔다: 모델이 자기 파일 도구로 필요한 곳만 읽는다.
+				path := filepath.Join(s.stateDir, sid+".d", id+".txt")
+				if err := writeFileAtomic(path, []byte(text)); err != nil {
+					s.logf("fold %s: %v", sid, err)
+					return ""
+				}
+				return path
+			})
 		if changed {
 			if err := st.save(path); err != nil {
 				return "[decompress FAILED: the proxy could not save its state (" + err.Error() + "). Nothing changed.]"

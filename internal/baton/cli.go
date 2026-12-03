@@ -32,7 +32,8 @@ func usage(w io.Writer) {
   baton list | rm <name> | alias <name> <new-name>
   baton rule [add <path> <account> | rm <path> | default <account>]
   baton set bypass|update|chip on|off
-  baton set fold <account> on|off   Context folding through baton-fold (experimental, off by default)
+  baton set fold <account> on|off|observe   Context folding through baton-fold (experimental, off by default;
+                                observe changes nothing and only records token usage)
   baton lang [en|ko]
   baton import                  Bring over accounts and groups from cc-baton 0.1 (Python)
   baton install | uninstall     Add or remove /swap, its hook and the HUD in ~/.claude/settings.json
@@ -48,7 +49,8 @@ Inside Claude Code: /swap <account> [--yes]
   baton list | rm <이름> | alias <이름> <새 이름>
   baton rule [add <경로> <계정> | rm <경로> | default <계정>]
   baton set bypass|update|chip on|off
-  baton set fold <계정> on|off     baton-fold 로 컨텍스트 접기 (실험 기능, 기본 꺼짐)
+  baton set fold <계정> on|off|observe   baton-fold 로 컨텍스트 접기 (실험 기능, 기본 꺼짐.
+                                observe 는 아무것도 고치지 않고 토큰 사용량만 기록)
   baton lang [en|ko]
   baton import                  cc-baton 0.1(Python) 의 계정·그룹 가져오기
   baton install | uninstall     ~/.claude/settings.json 에 /swap·훅·HUD 넣기/빼기
@@ -233,7 +235,11 @@ func (c *Config) cmdList() int {
 		if group == "" {
 			group = "-"
 		}
-		fmt.Printf("%s %-12s %-10s %s%s\n", mark, a.Name, group, tilde(a.Dir), map[bool]string{true: "  [fold]"}[a.Fold])
+		fold := map[bool]string{true: "  [fold]"}[a.Fold]
+		if a.Fold && a.FoldObserve {
+			fold = "  [fold observe]"
+		}
+		fmt.Printf("%s %-12s %-10s %s%s\n", mark, a.Name, group, tilde(a.Dir), fold)
 	}
 	fmt.Println(L("  (* = when no rule matches)", "  (* = 규칙에 없을 때)"))
 	if len(c.Rules) > 0 {
@@ -342,8 +348,8 @@ func (c *Config) cmdRule(args []string) int {
 }
 
 func (c *Config) cmdSet(args []string) int {
-	if len(args) == 3 && args[0] == "fold" && (args[2] == "on" || args[2] == "off") {
-		return c.setFold(args[1], args[2] == "on")
+	if len(args) == 3 && args[0] == "fold" && slices.Contains([]string{"on", "off", "observe"}, args[2]) {
+		return c.setFold(args[1], args[2])
 	}
 	if len(args) != 2 || (args[1] != "on" && args[1] != "off") {
 		return fail(errors.New(L("usage: baton set bypass|update|chip on|off", "사용법: baton set bypass|update|chip on|off")))

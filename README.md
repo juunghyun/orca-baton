@@ -75,7 +75,7 @@ Three lines under the prompt:
 | `baton list` · `rm <name>` · `alias <name> <new>` | List, remove (the folder stays), rename |
 | `baton rule [add <path> <account> \| rm <path> \| default <account>]` | Folder rules |
 | `baton set bypass\|update\|chip on\|off` | Skip permission prompts · keep npm-installed Claude Code updated · effort level chip |
-| `baton set fold <account> on\|off` | Context folding for that account (experimental, off by default; see below) |
+| `baton set fold <account> on\|off\|observe` | Context folding for that account (experimental, off by default; see below) |
 | `baton lang en\|ko` | Display language |
 | `baton install` · `uninstall` | Add or remove `/swap`, its hook and the HUD |
 
@@ -105,6 +105,7 @@ go build -o ~/.local/bin/baton-fold ./cmd/baton-fold
 Turn it on or off per account. It applies to Claude Code tabs opened afterwards:
 
 ```sh
+baton set fold personal observe   # change nothing, only record token usage
 baton set fold personal on
 baton set fold personal off
 ```
@@ -112,6 +113,7 @@ baton set fold personal off
 - With fold on, baton starts `baton-fold` if it isn't running and sets `ANTHROPIC_BASE_URL` for that Claude Code only. If the proxy can't start, baton says so and starts Claude Code without it. One-shot calls (`-p`, `--version`) never use it.
 - The model gets two extra tools, `compress` and `decompress`. When one runs you see a line such as `📦 [fold] Compressed m00012–m00040 → 1 block(s), ~18.2K tokens saved.`
 - Folds are kept per session in `~/.local/state/orca-baton/fold/`, together with the original messages, so they survive `/swap` to another account that has fold on. Delete that folder to forget every fold; the next request then goes out in full.
+- `observe` sends Claude Code through the proxy without changing anything. Both `observe` and `on` write one line of token usage per request to `~/.local/state/orca-baton/fold/<session id>.usage.jsonl`, so you can see what folding would cost and save before you turn it on.
 - Your login passes through the proxy untouched and is never stored or logged. The proxy listens on `127.0.0.1` only (port 48170; `BATON_FOLD_PORT` changes it).
 - To stop the proxy, turn fold off, reopen the tabs that used it, then `pkill -x baton-fold`. A tab that still has fold on brings the proxy back within a few seconds.
 

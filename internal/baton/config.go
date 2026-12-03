@@ -22,6 +22,8 @@ type Account struct {
 	Args  []string          `json:"args,omitempty"`  // 이 계정으로 띄울 때만 붙는 claude 인자
 	Env   map[string]string `json:"env,omitempty"`
 	Fold  bool              `json:"fold,omitempty"` // 컨텍스트 접기(실험 기능). 꺼져 있으면 baton-fold 를 쓰지 않는다
+	// FoldObserve: fold 가 켜진 계정에서 요청은 고치지 않고 사용량만 기록한다(baton set fold <계정> observe).
+	FoldObserve bool `json:"foldObserve,omitempty"`
 }
 
 // Rule 은 폴더 경로 접두사 → 계정. 긴 경로가 이긴다.

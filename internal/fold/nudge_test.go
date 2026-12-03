@@ -73,7 +73,7 @@ func TestNudgeListsCandidatesOnce(t *testing.T) {
 		t.Fatalf("nudge must come back after growth: %s", text)
 	}
 
-	// assistant 로 끝나는 요청에는 붙이지 않는다. 1M 창에서는 120K 가 45% 에 못 미친다.
+	// assistant 로 끝나는 요청에는 붙이지 않는다. 1M 창에서는 120K 가 기준(45% 와 150K 중 작은 쪽)에 못 미친다.
 	px2, up2 := newProxy(t, sseOK)
 	send(t, px2, convo(append(msgs, asstText("prefill"))...))
 	do(t, "POST", px2.URL+"/v1/messages", convo(msgs...), "X-Claude-Code-Session-Id", "big-window", "Anthropic-Beta", "oauth-2025-04-20,context-1m-2025-08-07")
@@ -82,9 +82,14 @@ func TestNudgeListsCandidatesOnce(t *testing.T) {
 			t.Fatalf("request %d must not carry a nudge", i)
 		}
 	}
+	// 창이 커도 150K 부터는 보인다: 45% 를 기다리면 1M 창에서는 45만까지 요청마다 그만큼을 다시 읽는다.
+	do(t, "POST", px2.URL+"/v1/messages", convo(longStory(16, 40000)...), "X-Claude-Code-Session-Id", "big-window-full", "Anthropic-Beta", "context-1m-2025-08-07")
+	if at, _ := nudgeOf(t, up2.seen()[2].Body); at == -1 {
+		t.Fatal("a 1M window must be nudged from 150K on")
+	}
 	t.Setenv("BATON_FOLD_WINDOW", "100000")
 	do(t, "POST", px2.URL+"/v1/messages", convo(longStory(6, 40000)...), "X-Claude-Code-Session-Id", "small-window")
-	if at, _ := nudgeOf(t, up2.seen()[2].Body); at == -1 {
+	if at, _ := nudgeOf(t, up2.seen()[3].Body); at == -1 {
 		t.Fatal("BATON_FOLD_WINDOW must override the window size")
 	}
 }

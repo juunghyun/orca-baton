@@ -13,6 +13,7 @@ import (
 // 쪽지를 보이는 기준. bili decideNudge 의 평상시 구간(growth band)만 옮겼다.
 const (
 	nudgeMinUsage  = 0.45   // nudge.minContextLimitPct: 창의 이 비율을 넘어야 한다
+	nudgeMaxStart  = 150000 // 창이 커도 여기서부터는 본다(bili 에는 없다): 1M 창의 45% 는 45만이고, 그때까지 요청마다 그만큼을 다시 읽는다
 	nudgeMass      = 50000  // growthFloor: 접을 수 있는 양이 이만큼 쌓여야 한다
 	nudgeRegrowth  = 22500  // max(minGrowthFloor, minGrowthRatio 0.45 × 50000): 무시된 쪽지를 다시 보이기까지의 성장
 	defaultWindow  = 200000 // 창 크기를 알 수 없을 때
@@ -103,7 +104,7 @@ func (c *conv) nudge(ln *lane, window int) string {
 	for _, k := range cands {
 		mass += k.tokens
 	}
-	if float64(now) < nudgeMinUsage*float64(window) || mass < nudgeMass || (ln.Shown > 0 && now-ln.Shown < nudgeRegrowth) {
+	if now < min(int(nudgeMinUsage*float64(window)), nudgeMaxStart) || mass < nudgeMass || (ln.Shown > 0 && now-ln.Shown < nudgeRegrowth) {
 		return ""
 	}
 	ln.Shown = now

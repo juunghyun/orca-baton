@@ -54,8 +54,36 @@ func TestFoldIsOffUnlessTheAccountAsks(t *testing.T) {
 	if rc := c.cmdSet([]string{"fold", "nobody", "on"}); rc != 1 {
 		t.Fatalf("unknown account: rc=%d", rc)
 	}
+	// observe: 프록시는 거치되 요청은 고치지 않는 모드. off 는 둘 다 지운다.
+	if rc := c.cmdSet([]string{"fold", "personal", "observe"}); rc != 0 || !strings.Contains(s.read(".config/orca-baton/config.json"), `"fold": true`) ||
+		!strings.Contains(s.read(".config/orca-baton/config.json"), `"foldObserve": true`) {
+		t.Fatalf("set fold observe: rc=%d\n%s", rc, s.read(".config/orca-baton/config.json"))
+	}
+	if rc := c.cmdSet([]string{"fold", "personal", "on"}); rc != 0 || strings.Contains(s.read(".config/orca-baton/config.json"), "foldObserve") {
+		t.Fatalf("set fold on must leave observe mode: rc=%d", rc)
+	}
+	c.cmdSet([]string{"fold", "personal", "observe"})
 	if rc := c.cmdSet([]string{"fold", "personal", "off"}); rc != 0 || strings.Contains(s.read(".config/orca-baton/config.json"), "fold") {
 		t.Fatalf("set fold off: rc=%d", rc)
+	}
+}
+
+// 관찰 모드로 띄운 claude 는 프록시의 관찰 주소를 받는다. 접기를 켠 실행은 요청 종류 헤더를 켜는 값도 받는다.
+func TestFoldObserveUsesItsOwnAddress(t *testing.T) {
+	s := newSandbox(t)
+	s.twoAccounts(func(c *Config) {
+		foldOn(c)
+		c.Accounts[0].FoldObserve, c.Accounts[1].FoldObserve = true, true
+	})
+	env, url := foldSandbox(t)
+	rc, log := s.run(s.mkdir("work"), env, "claude")
+	if rc != 0 || !strings.Contains(log, "base="+url+"/__fold/observe\n") || !strings.Contains(log, "hint=1\n") || foldPID(url) == 0 {
+		t.Fatalf("rc=%d out=%s log=\n%s", rc, s.out, log)
+	}
+	// 그 안에서 다시 띄운 claude 는 받은 주소를 그대로 쓴다(경고 없이).
+	rc, log = s.run(s.path("work"), append(env, "ANTHROPIC_BASE_URL="+url+"/__fold/observe"), "claude")
+	if rc != 0 || !strings.Contains(log, "base="+url+"/__fold/observe\n") || strings.Contains(s.out, "already set") {
+		t.Fatalf("nested run: rc=%d out=%s log=\n%s", rc, s.out, log)
 	}
 }
 
@@ -66,7 +94,7 @@ func TestFoldFailsOpen(t *testing.T) {
 	// 프록시를 띄울 수 없다: 경고만 하고 claude 는 접기 없이 뜬다.
 	env[0] = "BATON_FOLD_BIN=" + s.path("no-such-baton-fold")
 	rc, log := s.run(s.mkdir("work"), env, "claude", "hello")
-	if rc != 0 || len(runs(log)) != 1 || !strings.Contains(log, "base=\n") || !strings.Contains(s.out, "context folding is off for this run") {
+	if rc != 0 || len(runs(log)) != 1 || !strings.Contains(log, "base=\nhint=\n") || !strings.Contains(s.out, "context folding is off for this run") {
 		t.Fatalf("rc=%d out=%s log=\n%s", rc, s.out, log)
 	}
 	// 이미 다른 주소를 쓰고 있으면 건드리지 않는다.
@@ -159,7 +187,7 @@ func TestFoldStateSurvivesSwap(t *testing.T) {
 	if rc != 0 || len(r) != 2 || !strings.Contains(r[0], "acct=team") || !strings.Contains(r[1], "acct=personal") || !strings.Contains(r[1], "[--resume][sid-1]") {
 		t.Fatalf("want a run on team and a resumed run on personal, rc=%d out=%s log=\n%s", rc, s.out, log)
 	}
-	if strings.Count(log, "base="+url+"\n") != 2 || strings.Count(log, "api=0\n") != 2 {
+	if strings.Count(log, "base="+url+"\nhint=1\n") != 2 || strings.Count(log, "api=0\n") != 2 {
 		t.Fatalf("both runs must talk through the proxy:\n%s\n%s", log, s.read("fake.log.api"))
 	}
 	// 클라이언트(가짜 claude)가 받은 것: compress 호출 대신 영수증 한 줄.

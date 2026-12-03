@@ -123,7 +123,7 @@ func foldEnv(acc Account) []string {
 	if !set {
 		base = os.Getenv("ANTHROPIC_BASE_URL")
 	}
-	if base == foldURL() {
+	if base == foldURL() || base == foldURL()+fold.ObservePath {
 		return nil // 이미 프록시를 가리킨다(접기를 켠 claude 안에서 다시 띄운 경우)
 	}
 	if base != "" {
@@ -136,7 +136,12 @@ func foldEnv(acc Account) []string {
 		fmt.Fprintf(os.Stderr, L("! [baton] context folding is off for this run: %v\n", "! [baton] 이번 실행은 컨텍스트 접기 없이 갑니다: %v\n"), err)
 		return nil
 	}
-	return []string{"ANTHROPIC_BASE_URL=" + url}
+	if acc.FoldObserve {
+		url += fold.ObservePath // 프록시는 이 머리가 붙은 요청을 고치지 않고 사용량만 기록한다
+	}
+	// Claude Code 는 다른 주소로 보낼 때 요청 종류 헤더(x-claude-code-request-class)를 빼는데, 이 값이 있으면 붙인다.
+	// 프록시가 서브에이전트 요청을 가려내는 데 쓴다(bili src/launcher.ts 의 claude 설정과 같다).
+	return []string{"ANTHROPIC_BASE_URL=" + url, "CLAUDE_CODE_GATEWAY_HINT_HEADERS=1"}
 }
 
 // watchFold 는 claude 가 도는 동안 프록시가 죽으면 다시 띄운다. claude 는 실패한 요청을 스스로 다시 보낸다.
@@ -155,20 +160,24 @@ func watchFold(done <-chan struct{}) {
 	}
 }
 
-// setFold 는 `baton set fold <계정> on|off`.
-func (c *Config) setFold(name string, on bool) int {
+// setFold 는 `baton set fold <계정> on|off|observe`.
+func (c *Config) setFold(name, mode string) int {
 	i := slices.IndexFunc(c.Accounts, func(a Account) bool { return a.Name == strings.ToLower(strings.TrimSpace(name)) })
 	if i < 0 {
 		return fail(fmt.Errorf(L("no account %q", "%q 계정이 없습니다"), name))
 	}
-	c.Accounts[i].Fold = on
+	c.Accounts[i].Fold, c.Accounts[i].FoldObserve = mode != "off", mode == "observe"
 	if err := c.save(); err != nil {
 		return fail(err)
 	}
-	if on {
+	switch mode {
+	case "observe":
+		fmt.Printf(L("✓ fold observe for %s: requests go out unchanged and only token usage is recorded. It applies to Claude Code tabs opened from now on.\n",
+			"✓ %s 계정을 관찰 모드로 뒀습니다: 요청은 고치지 않고 토큰 사용량만 기록합니다. 지금부터 여는 Claude Code 탭에 적용됩니다.\n"), c.Accounts[i].Name)
+	case "on":
 		fmt.Printf(L("✓ fold on for %s (experimental). It applies to Claude Code tabs opened from now on.\n",
 			"✓ %s 계정의 컨텍스트 접기를 켰습니다(실험 기능). 지금부터 여는 Claude Code 탭에 적용됩니다.\n"), c.Accounts[i].Name)
-	} else {
+	default:
 		fmt.Printf(L("✓ fold off for %s. Tabs already open keep using it until they are restarted.\n",
 			"✓ %s 계정의 컨텍스트 접기를 껐습니다. 이미 열린 탭은 다시 띄울 때까지 그대로입니다.\n"), c.Accounts[i].Name)
 	}

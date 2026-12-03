@@ -33,7 +33,7 @@ Claude Code ──ANTHROPIC_BASE_URL──▶ baton-fold (127.0.0.1) ──▶ a
 
 ### Running it
 
-baton does this for you (`baton set fold <account> on`), but the proxy can also be run by hand:
+baton does this for you (`baton set fold <account> on|observe`), but the proxy can also be run by hand:
 
 ```sh
 baton-fold [--port N] [--upstream URL]
@@ -50,7 +50,38 @@ baton-fold [--port N] [--upstream URL]
 proxy, starts one (detached, output in `~/.local/state/orca-baton/fold/daemon.log`) when there is
 none, and checks every five seconds while `claude` runs so a dead proxy comes back. One-shot calls
 (`claude -p`, `--version`) are never routed through the proxy, and an `ANTHROPIC_BASE_URL` that is
-already set is left alone.
+already set is left alone. Alongside the address baton sets `CLAUDE_CODE_GATEWAY_HINT_HEADERS=1`, which makes
+Claude Code send its request-class header to a non-default base URL (bili sets the same,
+`src/launcher.ts:1126`); the proxy uses it to recognise subagents.
+
+### Observe mode
+
+`baton set fold <account> observe` points that account's Claude Code at
+`http://127.0.0.1:<port>/__fold/observe`. The proxy strips that prefix and forwards every request
+and response byte for byte: no numbers, tags, tools, rules, nudge or folds, and a session folded
+earlier goes out in full. It still runs the same sizing and nudge decision and writes the usage log
+below, with `"mode":"observe"` and `"nudge":true` where a nudge would have been attached. Use it to
+see real numbers before turning folding on. The mode travels in the address because one proxy
+serves every tab.
+
+### Usage log
+
+Every upstream response of a streaming request with tools adds one line to
+`<state dir>/<session id>.usage.jsonl` (mode `0600`). Fields that are zero are left out.
+
+| Field | |
+|---|---|
+| `t`, `lane`, `model`, `mode` | time (UTC), conversation key, the request's model, `observe` when nothing was rewritten |
+| `round` | 1 for the client's request, 2+ for the proxy's follow-ups in the same turn |
+| `input`, `cache_read`, `cache_write`, `cache_write_1h`, `output` | the response's `usage`: uncached input, cache reads, cache writes (and the 1-hour part of them), output |
+| `est`, `hidden`, `blocks`, `mass` | local estimates for the request sent: its size, what active folds kept out of it, how many folds applied, what could still be folded |
+| `nudge` | a nudge was attached (observe mode: would have been) |
+| `calls` | proxy tools run in this response, e.g. `compress`, `compress:failed`, `compress:noop`, `decompress` |
+| `skip`, `agent` | a request passed through untouched and why (`subagent`); its usage is not known |
+
+A fold shows up as a `compress` line, followed by a round whose `cache_write` is the price of the
+changed prefix and later lines whose `cache_read` is smaller by about `hidden`. Nothing reads this
+file yet; it is there to measure whether folding pays for itself.
 
 ## When a request is rewritten
 
@@ -59,7 +90,8 @@ A `POST /v1/messages` request is left byte-for-byte alone unless all of these ho
 1. it carries `x-claude-code-session-id` with a safe value (it becomes a file name);
 2. the body is uncompressed JSON with a `messages` array and no `thread` object
    (server-side threads carry only deltas, so there is nothing to fold);
-3. it has a non-empty `tools` array, or an existing fold of this session matches its messages.
+3. it has a non-empty `tools` array, or an existing fold of this session matches its messages;
+4. it is not a subagent's request (below).
 
 Rule 3 keeps tool-less side requests (titles, quota probes, classifiers) out: they get no numbers
 and no tags. A tool-less request that does share history with a folded conversation still gets the
@@ -68,6 +100,20 @@ folded view, so it cannot overflow the window the main conversation fits in.
 The tools, the rules prompt and the nudge are added only when the request streams
 (`"stream": true`) and has tools, because the tool loop is implemented for SSE only. Other rewritten
 requests get the view (numbers, tags, folds) and nothing else.
+
+**Subagents.** Claude Code sends a subagent's requests under the parent's session id. They are
+short-lived conversations, so the rules prompt and the tools would only add weight to each of their
+requests: they pass through untouched and get no numbers. The test is bili's
+(`src/session-id.ts:528-612`, checked there against live Claude Code 2.1.274 traffic):
+
+- `x-claude-code-request-class: subagent` is a subagent, `main` is not;
+- otherwise a request is a subagent's when it carries `x-claude-code-agent-id` or
+  `x-claude-code-parent-agent-id` and no `system` block starts with `You are Claude Code` or
+  `You are an interactive agent`. The header alone cannot decide: the main conversation carries the
+  agent id from its second request on.
+
+Each skipped request leaves a `"skip":"subagent"` line in the usage log. bili gives every subagent
+its own compression lane instead; here they are simply not folded.
 
 ## Request transformation, in order
 
@@ -149,7 +195,7 @@ Shown when all of these hold for the conversation:
 
 | Condition | Value | bili |
 |---|---|---|
-| context in use | ≥ 45% of the window | `nudge.minContextLimitPct`, `kernel/src/config.ts:11` |
+| context in use | ≥ 45% of the window, or ≥ 150,000 tokens if that is less | `nudge.minContextLimitPct`, `kernel/src/config.ts:11`; the 150,000 cap is not bili's |
 | foldable candidates in total | ≥ 50,000 tokens | `growthFloor`/`growthCap`, `config.ts:16-17` |
 | growth since the last nudge, if that nudge was not followed by a fold | ≥ 22,500 tokens (0.45 × 50,000) | `minGrowthRatio`, `config.ts:19`; `kernel/src/compress.ts:2341-2344` |
 
@@ -174,8 +220,10 @@ alone. Sizes printed per range and in tags are local estimates, bili's: one toke
 character, four other characters per token (`kernel/src/tokenize.ts:5-13`).
 
 The window is 200,000 tokens unless the request carries an `anthropic-beta: context-Nm` header
-(the first step of bili `src/server/handle.ts:1162-1169`). `BATON_FOLD_WINDOW` overrides both. On a
-1M window the nudge therefore stays quiet until about 450,000 tokens.
+(the first step of bili `src/server/handle.ts:1162-1169`). `BATON_FOLD_WINDOW` overrides both.
+
+45% of a 1M window is 450,000 tokens, and until then every request re-reads that much, so the start
+is capped at 150,000 tokens: a 200K window starts at 90,000 as before, a 1M window at 150,000.
 
 The nudge is one trailing user message after the last conversation message (before a trailing
 `system`-role run, bili `kernel/src/wire/anthropic.ts:506-514`). A request that ends with an
@@ -230,16 +278,26 @@ the results of its tool calls, so bili's turn-integrity invariants
 
 ## decompress
 
-`decompress({"blockId": "b3"})` marks the block inactive. From the next request (including the next
-one in the same turn) the original messages are back in their place, because the client has been
-sending them all along.
+`decompress({"blockId": "b3"})` reads a block. The stored originals are rendered as text, one
+`── mNNNNN [role]` line per message, and written to `<session id>.d/b3.txt`. Up to 10,000 characters
+the text is also the tool result; a larger block answers with the file's path only, and the model
+reads or searches the file with the client's own file tools. The block stays folded, so the request
+prefix, and with it the prompt cache, does not change. This is bili's `decompress`: a stateless
+read that spills large content to a file (`src/decompress-shared.ts:151-156`, `:247-284`, the
+10,000-character limit at `:251`).
 
-If the originals are no longer in the incoming history, the stored copy is returned as text instead.
-A block that was consumed by a larger one answers with the id of the block that now covers it.
+The path is on the first line of the result, so it is also in the marker line the client keeps
+(`📤 [fold] Block b3 content — 12 message(s), ~8.4K tokens, saved to …/b3.txt`). That matters
+because the tool result itself lives only inside the proxy's loop: it is gone from the next client
+request, and it never reaches the model at all when the same response also called a client tool.
 
-bili's `decompress` is a stateless read: it returns the original text and leaves the view folded
-(`src/decompress-shared.ts:151-156`, `:247-284`). In this proxy that text would vanish with the
-loop, so unfolding is the durable equivalent.
+`decompress({"blockId": "b3", "restore": true})` marks the block inactive instead. From the next
+request (including the next one in the same turn) the original messages are back in their place,
+because the client has been sending them all along. This changes the prefix from the block on and
+brings the block's full size back into every later request, so the tool description tells the model
+to use it only when the whole range is needed again. A block that was consumed by a larger one
+answers with the id of the block that now covers it; a block of another conversation of the same
+session cannot be restored, only read.
 
 ## The tool loop
 
@@ -299,6 +357,11 @@ Failures:
 - `lanes`: per conversation (keyed by the first message), the last upstream input size, the local
   estimate of that same request, and the size when a nudge was last shown.
 - `<session id>.d/<block id>.json`: the original messages of a block, as the client sent them.
+- `<session id>.d/<block id>.txt`: the same messages as readable text, written when `decompress`
+  reads the block.
+- `<session id>.usage.jsonl`: the usage log (see Running it).
+
+Nothing here is ever deleted by the proxy.
 
 The state is keyed by session id only. baton's `/swap` resumes the same session id on another
 account, so numbers and blocks carry over.
@@ -326,7 +389,14 @@ account, so numbers and blocks carry over.
   (`_n`). If the client rewrites the earlier one, the later one takes over its number.
 - **Chained responses count once.** The usage the client sees for a turn that folded is the last
   upstream response's, so the client's cost display undercounts output tokens for that turn.
-- Not exercised against the real API: everything here was tested against a fake upstream.
+- **Subagent test.** Without the request-class header (older Claude Code, or the hint variable not
+  set), a main conversation whose system prompt does not start with one of the two known openings
+  (a replaced system prompt) is taken for a subagent once it carries an agent id, and is then not
+  folded. The usage log shows this as `"skip":"subagent"` lines and nothing else.
+- **A read is not kept.** Text returned by `decompress` is in the context only until the turn hands
+  control back to the client; after that only the marker line with the file path remains.
+- Not exercised against the real API: everything here was tested against a fake upstream. That
+  includes the Claude Code headers the subagent test reads, which are taken from bili's notes.
 
 ## Different from bili
 
@@ -335,9 +405,11 @@ account, so numbers and blocks carry over.
 | Unit | one item per content block | one per wire message |
 | Tags | text blocks of both roles, echo filter on output | user-role messages only, no filter |
 | Summary header | no id | block id and range |
-| `decompress` | returns text, view stays folded | unfolds the block |
+| `decompress` | returns text, view stays folded; `toFile`, `full`, ranges | the same read, always with a file copy; `restore: true` unfolds the block |
 | Originals | cached in the session store | one file per block |
-| Nudge | carries the rules; pressure and emergency bands | lists ranges only; rules live in `system`; one band, gated at 45% |
+| Nudge | carries the rules; pressure and emergency bands | lists ranges only; rules live in `system`; one band, gated at 45% of the window or 150,000 tokens |
+| Subagents | a compression lane per subagent | passed through untouched |
+| Usage | cache ledger, `acp_status` | one JSON line per upstream response; observe mode |
 | Marker | stripped from replayed history | left in the transcript |
 | Loop limit | ends with `max_tokens` | ends with `end_turn` |
 | Tool calls | all held to the end of a round | only the two proxy tools are held |
@@ -349,4 +421,5 @@ account, so numbers and blocks carry over.
 ## Not implemented
 
 Tier 2/3 distillation, `search_context`, `acp_status`, other API formats, MITM, auto-update, a web
-panel, Codex support, per-subagent sessions, image restore, CCR/absorb.
+panel, Codex support, per-subagent sessions, image restore, CCR/absorb, deleting old session state
+(bili's session GC is opt-in and never deletes a session that was folded, `src/session-gc.ts`).

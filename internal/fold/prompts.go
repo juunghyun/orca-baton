@@ -16,18 +16,20 @@ var rulesFile string
 
 var rulesText = strings.TrimRight(rulesFile, "\n")
 
-// 도구 설명은 bili kernel/src/compress-tools.ts 의 것. decompress 는 이 프록시의 동작(블록을 끈다)에 맞게 고쳤다.
+// 도구 설명은 bili kernel/src/compress-tools.ts 의 것. decompress 는 이 프록시의 동작(읽기는 파일로, restore 는 블록을 끈다)에 맞게 고쳤다.
 const (
 	compressDesc = "Replace consumed conversation ranges with self-contained summaries you write, identified by their refs. content = ONE plain string holding ALL ranges — each block starts with its 'm00150–m00220 optional topic' header line followed by that block's summary. Batch multiple ranges into ONE call — do not split into one call per range. Use when content is genuinely consumed."
 	contentDesc  = "ONE plain string holding ALL ranges to compress — each block starts with its 'm00150–m00220 optional topic' header line followed by that block's summary markdown. Batch multiple ranges into ONE call — do not split into one call per range."
-	restoreDesc  = "Restores previously compressed content. Use when you need exact details lost in compression. The block's original messages become visible again in their original place."
+	restoreDesc  = "Returns the original messages of a previously compressed block. Use when you need exact details lost in compression. The block stays folded: a small block comes back as this tool's result, a larger one is saved to a file you read or search with your own file tools. Set restore to true only when you need the whole range back in the conversation in its original place; every original message is then sent again on each later request."
+	restoreArg   = "Put the block's original messages back in the conversation instead of returning them (default false)"
 )
 
 var toolDefs = [][]byte{
 	[]byte(`{"name":"` + compressTool + `","description":` + string(quote(compressDesc)) +
 		`,"input_schema":{"type":"object","properties":{"content":{"type":"string","description":` + string(quote(contentDesc)) + `}},"required":["content"]}}`),
 	[]byte(`{"name":"` + decompressTool + `","description":` + string(quote(restoreDesc)) +
-		`,"input_schema":{"type":"object","properties":{"blockId":{"type":"string","description":"Block ID to decompress (e.g. b5)"}},"required":["blockId"]}}`),
+		`,"input_schema":{"type":"object","properties":{"blockId":{"type":"string","description":"Block ID to decompress (e.g. b5)"},"restore":{"type":"boolean","description":` +
+		string(quote(restoreArg)) + `}},"required":["blockId"]}}`),
 }
 
 // withTools 는 클라이언트 도구 뒤에 두 도구를 붙인다(bili inject.ts). 클라이언트 도구의 바이트는 그대로다.

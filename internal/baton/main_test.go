@@ -37,6 +37,7 @@ func TestMain(m *testing.M) {
 const fakeClaude = `#!/bin/sh
 { printf 'run cfg=%s acct=%s name=%s args=' "${CLAUDE_CONFIG_DIR-}" "$BATON_ACCOUNT" "${CLAUDE_CODE_SESSION_NAME-}"; printf '[%s]' "$@"; echo; } >> "$FAKE_LOG"
 echo "base=${ANTHROPIC_BASE_URL-}" >> "$FAKE_LOG"
+echo "hint=${CLAUDE_CODE_GATEWAY_HINT_HEADERS-}" >> "$FAKE_LOG"
 if [ -n "$FAKE_API" ] && [ -n "$ANTHROPIC_BASE_URL" ]; then
   curl -sS -X POST "$ANTHROPIC_BASE_URL/v1/messages?beta=true" -H "X-Claude-Code-Session-Id: sid-1" \
     -H "Authorization: $FAKE_AUTH" -H "Content-Type: application/json" --data-binary "@$FAKE_API" >> "$FAKE_LOG.api" 2>&1
@@ -79,7 +80,7 @@ func newSandbox(t *testing.T) *sandbox {
 	}
 	t.Setenv("HOME", h)
 	for _, k := range []string{"XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "BATON_TAB", "BATON_ACCOUNT", "BATON_BIN", "COLUMNS",
-		"ANTHROPIC_BASE_URL", "BATON_FOLD_BIN", "BATON_FOLD_PORT", "BATON_FOLD_UPSTREAM"} {
+		"ANTHROPIC_BASE_URL", "BATON_FOLD_BIN", "BATON_FOLD_PORT", "BATON_FOLD_UPSTREAM", "CLAUDE_CODE_GATEWAY_HINT_HEADERS"} {
 		t.Setenv(k, "")
 		os.Unsetenv(k)
 	}

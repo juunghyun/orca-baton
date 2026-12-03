@@ -76,10 +76,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `{"ok":true,"pid":%d,"version":%q}`+"\n", os.Getpid(), Version)
 		return
 	}
+	// 관찰 모드로 띄운 탭의 요청: 주소 머리만 떼면 나머지는 평소와 같은 경로다.
+	rest, observe := strings.CutPrefix(r.URL.Path, ObservePath+"/")
+	if observe {
+		r.URL.Path, r.URL.RawPath = "/"+rest, ""
+	}
 	if r.Method == http.MethodPost && r.URL.Path == "/v1/messages" && r.Header.Get("Content-Encoding") == "" {
 		// 세션 ID 가 없거나 파일 이름으로 못 쓸 값이면 접지 않고 그대로 넘긴다.
 		if sid := r.Header.Get(sessionHeader); validSID(sid) {
-			s.messages(w, r, sid)
+			s.messages(w, r, sid, observe)
 			return
 		}
 	}

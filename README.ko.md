@@ -75,7 +75,7 @@ Claude Code 에서 `/swap personal` 을 치세요. 훅이 모델 호출 전에 �
 | `baton list` · `rm <이름>` · `alias <이름> <새 이름>` | 목록, 제거(폴더는 남음), 이름 바꾸기 |
 | `baton rule [add <경로> <계정> \| rm <경로> \| default <계정>]` | 폴더 규칙 |
 | `baton set bypass\|update\|chip on\|off` | 권한 확인 건너뛰기 · npm 으로 깐 Claude Code 자동 최신화 · effort 레벨 칩 |
-| `baton set fold <계정> on\|off` | 그 계정의 컨텍스트 접기(실험 기능, 기본 꺼짐. 아래 참고) |
+| `baton set fold <계정> on\|off\|observe` | 그 계정의 컨텍스트 접기(실험 기능, 기본 꺼짐. 아래 참고) |
 | `baton lang en\|ko` | 화면 언어 |
 | `baton install` · `uninstall` | `/swap`·훅·HUD 넣기/빼기 |
 
@@ -105,6 +105,7 @@ go build -o ~/.local/bin/baton-fold ./cmd/baton-fold
 계정별로 켜고 끕니다. 그 뒤에 여는 Claude Code 탭부터 적용됩니다:
 
 ```sh
+baton set fold personal observe   # 아무것도 고치지 않고 토큰 사용량만 기록
 baton set fold personal on
 baton set fold personal off
 ```
@@ -112,6 +113,7 @@ baton set fold personal off
 - 켜진 계정으로 띄울 때 baton 이 `baton-fold` 가 없으면 띄우고, 그 Claude Code 에만 `ANTHROPIC_BASE_URL` 을 넣습니다. 프록시를 띄우지 못하면 알리고 접기 없이 Claude Code 를 띄웁니다. 일회성 호출(`-p`, `--version`)에는 쓰지 않습니다.
 - 모델에게 `compress`, `decompress` 도구 두 개가 더 보입니다. 실행되면 `📦 [fold] Compressed m00012–m00040 → 1 block(s), ~18.2K tokens saved.` 같은 줄이 한 줄 보입니다.
 - 접은 내용은 세션별로 `~/.local/state/orca-baton/fold/` 에 원문과 함께 남습니다. 그래서 접기를 켠 다른 계정으로 `/swap` 해도 이어집니다. 이 폴더를 지우면 접은 것을 모두 잊고, 다음 요청은 전체가 그대로 나갑니다.
+- `observe` 는 Claude Code 를 프록시로 보내되 아무것도 고치지 않습니다. `observe` 와 `on` 모두 요청마다 토큰 사용량 한 줄을 `~/.local/state/orca-baton/fold/<세션 ID>.usage.jsonl` 에 남기므로, 켜기 전에 접기가 얼마를 쓰고 아끼는지 볼 수 있습니다.
 - 로그인 정보는 프록시를 그대로 지나가며 저장하거나 기록하지 않습니다. 프록시는 `127.0.0.1` 에서만 듣습니다(포트 48170, `BATON_FOLD_PORT` 로 바꿉니다).
 - 프록시를 멈추려면 접기를 끄고, 쓰던 탭을 다시 연 뒤 `pkill -x baton-fold` 를 실행하세요. 접기가 켜진 탭이 남아 있으면 몇 초 안에 프록시를 다시 띄웁니다.
 

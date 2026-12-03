@@ -13,8 +13,12 @@ Taken from that project at commit `230753fc6`:
 - nudge wording and the `compress` / `decompress` tool descriptions (`kernel/src/nudge-text.ts`,
   `kernel/src/compress-tools.ts`), copied or adapted in `internal/fold/nudge.go` and
   `internal/fold/prompts.go`;
-- the design: message refs, protected zone, range folding, the in-proxy tool loop and the nudge
-  thresholds. No source code was copied; `docs/fold.md` cites the files each decision follows.
+- the test that tells a Claude Code subagent's request from the main conversation: the header
+  names and the two system prompt openings (`src/session-id.ts`), re-implemented in
+  `internal/fold/request.go`;
+- the design: message refs, protected zone, range folding, the in-proxy tool loop, the nudge
+  thresholds and the read-only `decompress` that spills large blocks to a file. No source code was
+  copied; `docs/fold.md` cites the files each decision follows.
 
 Its licence, in full:
 

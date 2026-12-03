@@ -421,12 +421,22 @@ func (c *conv) compress(content string, now time.Time) (result string, originals
 	if len(notes) > 0 {
 		result += "\n" + strings.Join(notes, "\n")
 	}
-	return result + "\nThe originals are kept. To bring a block's messages back, call decompress with its blockId.", originals
+	return result + "\nThe originals are kept. To read a block's original messages, call decompress with its blockId.", originals
 }
 
-// decompress 는 블록을 끈다: 클라이언트가 계속 보내 온 원문이 다음 요청부터 제자리에 다시 보인다.
-// 이 대화에 원문이 없으면(다른 대화의 블록, 클라이언트가 지운 기록) load 로 보관본을 읽어 글로 돌려준다.
-func (c *conv) decompress(blockID string, load func(id string) (json.RawMessage, error)) (result string, changed bool) {
+// unfold 는 접힌 구간이 없는 것처럼 본다(관찰 모드: 받은 대화를 그대로 보낸다).
+func (c *conv) unfold() {
+	c.cover = make([]*blockRec, len(c.msgs))
+	c.prot = c.protected()
+}
+
+// inlineMax: 이보다 긴 원문은 도구 결과에 싣지 않고 파일 위치만 알려준다(bili src/decompress-shared.ts 의 10000).
+const inlineMax = 10000
+
+// decompress 는 블록의 원문을 돌려준다. 기본은 읽기만 한다(bili 의 decompress): load 로 보관본을 읽어 save 로
+// 글 파일을 남기고, 짧으면 결과에도 싣는다. 블록은 접힌 채라 캐시 접두사가 바뀌지 않는다.
+// restore 면 블록을 끈다: 클라이언트가 계속 보내 온 원문이 다음 요청부터 제자리에 다시 보인다.
+func (c *conv) decompress(blockID string, restore bool, load func(id string) (json.RawMessage, error), save func(id, text string) string) (result string, changed bool) {
 	id := strings.ToLower(strings.TrimSpace(blockID))
 	if _, err := strconv.Atoi(id); err == nil {
 		id = "b" + id
@@ -444,14 +454,22 @@ func (c *conv) decompress(blockID string, load func(id string) (json.RawMessage,
 	if b == nil {
 		return fmt.Sprintf("[decompress FAILED: block %q not found. Active blocks: %s]", cut(blockID, 20), strings.Join(active, ", ")), false
 	}
-	if i, _, here := c.span(b); here {
-		if by := c.cover[i]; !b.Active && by != nil {
+	i, _, here := c.span(b)
+	var by *blockRec // 이 블록의 자리를 지금 덮고 있는 블록
+	if here {
+		by = c.cover[i]
+	}
+	if here && !b.Active && by == nil {
+		return fmt.Sprintf("[Block %s is already restored — %s are visible in the conversation.]", b.ID, b.label()), false
+	}
+	if restore {
+		switch {
+		case !here:
+			return fmt.Sprintf("[decompress FAILED: block %s belongs to another conversation of this session, so its messages cannot be put back here. Call decompress without restore to read them.]", b.ID), false
+		case !b.Active:
 			// 더 큰 블록에 삼켜진 블록: 원문은 그 블록 아래 접혀 있다
-			return fmt.Sprintf("[Block %s was merged into block %s (%s), which is still folded. To bring those messages back, call decompress %s.]",
+			return fmt.Sprintf("[Block %s was merged into block %s (%s), which is still folded. To bring those messages back, call decompress %s with restore: true.]",
 				b.ID, by.ID, by.label(), by.ID), false
-		}
-		if !b.Active {
-			return fmt.Sprintf("[Block %s is already restored — %s are visible in the conversation.]", b.ID, b.label()), false
 		}
 		b.Active = false
 		c.refresh()
@@ -461,14 +479,31 @@ func (c *conv) decompress(blockID string, load func(id string) (json.RawMessage,
 	raw, err := load(b.ID)
 	var items []json.RawMessage
 	if err != nil || json.Unmarshal(raw, &items) != nil {
-		return fmt.Sprintf("[Block %s: the original messages are not available here. Stored summary follows.]\n%s", b.ID, b.Summary), false
+		return fmt.Sprintf("[Block %s: the original messages are not available. Stored summary follows.]\n%s", b.ID, b.Summary), false
 	}
 	var out strings.Builder
-	fmt.Fprintf(&out, "[Block %s content — %d message(s), not part of this conversation's visible history]\n", b.ID, len(items))
-	for _, it := range items {
+	for k, it := range items {
+		out.WriteString("── ")
+		if k < len(b.Members) {
+			out.WriteString(refName(b.Members[k]) + " ")
+		}
 		out.WriteString(renderText(it))
 	}
-	return cut(out.String(), 40000), false
+	text := out.String()
+	// 크기는 돌려주는 글로 잰다: 다른 블록을 삼킨 블록의 Tokens 는 삼킨 요약의 크기라 원문보다 작다.
+	head := fmt.Sprintf("[Block %s content — %d message(s), ~%s tokens", b.ID, len(items), formatK(estTokens(text)))
+	path := save(b.ID, text)
+	if path != "" {
+		head += ", saved to " + path
+	}
+	const stays = "The block stays folded. Call decompress with restore: true only if you need the whole range back in the conversation."
+	switch n := len([]rune(text)); {
+	case n <= inlineMax:
+		return head + "]\n" + text + "\n" + stays, false
+	case path != "":
+		return fmt.Sprintf("%s]\nToo large to return here (%d chars). Read or search that file with your own file tools: every message starts with a '── mNNNNN [role]' line. %s", head, n, stays), false
+	}
+	return head + ", truncated]\n" + cut(text, 40000) + "\n" + stays, false
 }
 
 // renderText 는 메시지 하나를 읽을 수 있는 글로 푼다(보관본을 도구 결과로 돌려줄 때만 쓴다).

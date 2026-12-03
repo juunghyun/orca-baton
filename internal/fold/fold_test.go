@@ -125,22 +125,48 @@ func TestCompressFoldsARangeIntoOneSummary(t *testing.T) {
 		t.Fatalf("b1 must be consumed by b2: %+v %+v", st.Blocks[0], st.Blocks[1])
 	}
 
-	// 삼켜진 블록을 펴 달라고 하면, 그 자리를 지금 덮고 있는 블록을 알려준다(보인다고 답하면 안 된다).
-	if res, changed := c.decompress("b1", nil); changed || !strings.Contains(res, "decompress b2") || strings.Contains(res, "visible") {
-		t.Fatalf("decompress of a consumed block: %s", res)
+	// decompress 는 읽기만 한다: 블록은 접힌 채고, 원문은 번호 머리줄을 단 글 파일로 남는다.
+	// 10,000자를 넘는 원문은 결과에 싣지 않고 파일 위치만 알려준다.
+	var file string
+	load := func(id string) (json.RawMessage, error) { return orig[id], nil }
+	save := func(id, text string) string { file = text; return "/state/" + id + ".txt" }
+	res, changed := c.decompress("b2", false, load, save)
+	if changed || shape(c.view()) != "m00001 b2: m00002–m00010 m00011 t4 m00013" || !st.Blocks[1].Active {
+		t.Fatalf("reading must leave the block folded: %s", shape(c.view()))
 	}
-	// decompress 는 블록을 끈다: 원문이 제자리에 돌아온다. 삼켜진 b1 은 꺼진 채다.
-	res, changed := c.decompress(" B2 ", nil)
+	if !strings.HasPrefix(res, "[Block b2 content — 9 message(s), ~3.1K tokens, saved to /state/b2.txt]\nToo large to return here (") ||
+		strings.Contains(res, "tool_result") || !strings.Contains(res, "restore: true") {
+		t.Fatalf("read of a large block: %.300s", res)
+	}
+	if !strings.HasPrefix(file, "── m00002 [assistant]\ntool_use Bash: {\"command\":\"ls\"}\n── m00003 [user]\ntool_result: xxx") ||
+		!strings.HasSuffix(file, "── m00010 [assistant]\nanswer two\n") {
+		t.Fatalf("saved text: %.200s … %s", file, file[max(0, len(file)-80):])
+	}
+	// 삼켜진 블록도 자기 원문은 읽을 수 있다(짧으면 결과에 싣는다). 파일을 못 남겨도 글은 돌려준다.
+	_, small := newTestConv(t, freshState(t), story()).compress("m00002–m00006 exploring\n"+okSummary, now)
+	res, _ = c.decompress("b1", false, func(id string) (json.RawMessage, error) { return small[id], nil }, func(string, string) string { return "" })
+	if !strings.HasPrefix(res, "[Block b1 content — 5 message(s), ~1.6K tokens]\n── m00002 [assistant]\n") || !strings.HasSuffix(res, "\nThe block stays folded. Call decompress with restore: true only if you need the whole range back in the conversation.") {
+		t.Fatalf("read of a small block: %.200s", res)
+	}
+
+	// restore: 삼켜진 블록을 펴 달라고 하면, 그 자리를 지금 덮고 있는 블록을 알려준다(보인다고 답하면 안 된다).
+	if res, changed := c.decompress("b1", true, nil, nil); changed || !strings.Contains(res, "decompress b2 with restore: true") || strings.Contains(res, "visible") {
+		t.Fatalf("restore of a consumed block: %s", res)
+	}
+	// restore 는 블록을 끈다: 원문이 제자리에 돌아온다. 삼켜진 b1 은 꺼진 채다.
+	res, changed = c.decompress(" B2 ", true, nil, nil)
 	if !changed || !strings.HasPrefix(res, "[Block b2 restored: m00002–m00010 (9 messages") {
-		t.Fatalf("decompress: %s", res)
+		t.Fatalf("restore: %s", res)
 	}
 	if got := shape(c.view()); got != "m00001 t1 m00003 t2 m00005 found it m00007 t3 m00009 answer two m00011 t4 m00013" {
 		t.Fatalf("restored view: %s", got)
 	}
-	if res, changed := c.decompress("b2", nil); changed || !strings.Contains(res, "already restored") {
-		t.Fatalf("second decompress: %s", res)
+	for _, restore := range []bool{true, false} {
+		if res, changed := c.decompress("b2", restore, nil, nil); changed || !strings.Contains(res, "already restored") {
+			t.Fatalf("decompress of a restored block: %s", res)
+		}
 	}
-	if res, changed := c.decompress("b9", nil); changed || !strings.HasPrefix(res, "[decompress FAILED: block \"b9\" not found") {
+	if res, changed := c.decompress("b9", false, nil, nil); changed || !strings.HasPrefix(res, "[decompress FAILED: block \"b9\" not found") {
 		t.Fatalf("unknown block: %s", res)
 	}
 }
@@ -274,14 +300,19 @@ func TestDecompressFallsBackToStoredOriginals(t *testing.T) {
 	if other.folded() || shape(other.view()) != "m00014 ok" {
 		t.Fatalf("a block must not apply to another conversation: %s", shape(other.view()))
 	}
-	res, changed := other.decompress("b1", func(id string) (json.RawMessage, error) { return orig[id], nil })
+	noFile := func(string, string) string { return "" }
+	res, changed := other.decompress("b1", false, func(id string) (json.RawMessage, error) { return orig[id], nil }, noFile)
 	if changed || !st.Blocks[0].Active || !strings.HasPrefix(res, "[Block b1 content — 5 message(s)") ||
 		!strings.Contains(res, "[assistant]\ntool_use Bash: {\"command\":\"ls\"}") || !strings.Contains(res, "tool_result: xxx") {
 		t.Fatalf("stored originals: %.300s", res)
 	}
-	res, _ = other.decompress("b1", func(string) (json.RawMessage, error) { return nil, errors.New("gone") })
+	res, _ = other.decompress("b1", false, func(string) (json.RawMessage, error) { return nil, errors.New("gone") }, noFile)
 	if !strings.Contains(res, "Stored summary follows.]\n"+okSummary) {
 		t.Fatalf("missing originals fall back to the summary: %s", res)
+	}
+	// 다른 대화의 블록은 이 대화에 되돌려 놓을 수 없다.
+	if res, changed := other.decompress("b1", true, nil, nil); changed || !st.Blocks[0].Active || !strings.HasPrefix(res, "[decompress FAILED: block b1 belongs to another conversation") {
+		t.Fatalf("restore from another conversation: %s", res)
 	}
 }
 
