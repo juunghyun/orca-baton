@@ -1,6 +1,7 @@
 package baton
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -41,26 +42,56 @@ const (
 func rateDir() string                { return filepath.Join(stateDir(), "rate") }
 func ratePath(account string) string { return filepath.Join(rateDir(), account+".json") }
 
-// saveRate 는 이 계정의 잔량을 계정별 파일에 남긴다. 다른 계정 세션의 HUD 가 읽는다(네트워크·토큰 없음).
-// 같은 값이면 1분에 한 번만 다시 쓴다(나이 표시는 마지막으로 본 시각이라).
-func saveRate(account string, rl rateLimits) {
+// lastResponse 는 이 세션이 마지막으로 모델 응답을 받은 시각(대화 파일의 마지막 assistant 줄). 못 찾으면 0.
+// statusline 입력의 rate_limits 는 그 응답 때 값이라, 쉬는 세션은 낡은 값을 계속 들고 온다.
+// 값의 크기로는 새것을 못 가린다: 같은 창 안에서도 사용량이 내려간다(2026-12-04 실측 64% → 16%).
+// shortcut: 대화 파일 끝 1MB 만 본다(그 안에 응답 줄이 없으면 이 세션 값은 안 남긴다), 대화 파일 형식이 바뀌면 여기를 고친다.
+func lastResponse(transcript string) float64 {
+	f, err := os.Open(transcript)
+	if err != nil {
+		return 0
+	}
+	defer f.Close()
+	if st, err := f.Stat(); err == nil && st.Size() > 1<<20 {
+		f.Seek(-1<<20, io.SeekEnd)
+	}
+	b, _ := io.ReadAll(f)
+	lines := bytes.Split(b, []byte("\n"))
+	for i := len(lines) - 1; i >= 0; i-- {
+		// <synthetic> 은 API 오류를 대신 적은 줄이라 응답이 아니다.
+		if !bytes.Contains(lines[i], []byte(`"type":"assistant"`)) || bytes.Contains(lines[i], []byte(`"<synthetic>"`)) {
+			continue
+		}
+		var m struct {
+			Type      string    `json:"type"`
+			Timestamp time.Time `json:"timestamp"`
+		}
+		if json.Unmarshal(lines[i], &m) == nil && m.Type == "assistant" && !m.Timestamp.IsZero() {
+			return float64(m.Timestamp.Unix())
+		}
+	}
+	return 0
+}
+
+// saveRate 는 이 세션 값이 계정 파일의 값보다 나중 응답의 것이면 파일을 바꾸고, 둘 중 새것을 돌려준다.
+// 같은 계정·다른 계정 세션의 HUD 가 모두 이 파일을 읽는다(네트워크·토큰 없음). at 은 그 값을 받은 응답 시각.
+func saveRate(account string, rl rateLimits, seen float64) rateLimits {
 	if validName(account) != nil && account != "default" {
-		return
+		return rl
 	}
 	var prev rateFile
-	if readJSON(ratePath(account), &prev) == nil && sameRate(prev.rateLimits, rl) && time.Since(unix(prev.At)) < time.Minute {
-		return
+	if readJSON(ratePath(account), &prev) == nil {
+		if seen <= prev.At {
+			return prev.rateLimits
+		}
+	} else if seen == 0 {
+		seen = float64(time.Now().Unix()) // 파일이 아직 없으면 응답 시각을 몰라도 첫 값은 남긴다
 	}
-	b, _ := json.Marshal(rateFile{At: float64(time.Now().Unix()), rateLimits: rl})
+	b, _ := json.Marshal(rateFile{At: seen, rateLimits: rl})
 	if os.MkdirAll(rateDir(), 0o700) == nil {
 		writeFileAtomic(ratePath(account), b, 0o600)
 	}
-}
-
-func sameRate(a, b rateLimits) bool {
-	x, _ := json.Marshal(a)
-	y, _ := json.Marshal(b)
-	return string(x) == string(y)
+	return rl
 }
 
 func unix(f float64) time.Time { return time.Unix(int64(f), 0) }
@@ -279,7 +310,8 @@ func (c *Config) statusline(in io.Reader, out io.Writer) {
 		Ctx struct {
 			Used *float64 `json:"used_percentage"`
 		} `json:"context_window"`
-		Rate *rateLimits `json:"rate_limits"`
+		Rate       *rateLimits `json:"rate_limits"`
+		Transcript string      `json:"transcript_path"`
 	}
 	b, _ := io.ReadAll(io.LimitReader(in, 4<<20))
 	json.Unmarshal(b, &d)
@@ -287,7 +319,8 @@ func (c *Config) statusline(in io.Reader, out io.Writer) {
 	acc := c.current()
 	own := d.Rate
 	if own != nil {
-		saveRate(acc.Name, *own)
+		m := saveRate(acc.Name, *own, lastResponse(d.Transcript))
+		own = &m
 	} else {
 		// 첫 응답 전에는 입력에 rate_limits 가 없다. 이 계정이 남긴 마지막 값을 쓴다.
 		var f rateFile
