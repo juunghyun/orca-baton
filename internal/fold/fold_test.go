@@ -288,6 +288,20 @@ func TestProtectedZoneAndPairs(t *testing.T) {
 	if v := c.view(); string(v[2]) != msgs[6] {
 		t.Fatalf("system message must pass byte for byte: %s", v[2])
 	}
+
+	// system 바로 뒤 assistant 에서는 접기를 시작하지 않는다: 요약(user)이 system 뒤에 오면 API 가 400 을 낸다.
+	msgs = slices.Insert(story(), 3, `{"role":"system","content":[{"type":"text","text":"note"}]}`)
+	c = newTestConv(t, freshState(t), msgs)
+	res, _ = c.compress("m00005–m00011 x\n"+okSummary, now)
+	if !strings.HasPrefix(res, "[Compressed m00007–m00011 → 1 block(s)") {
+		t.Fatalf("range must not start right after the system message: %s", res)
+	}
+	// 이미 저장된 그런 블록도 적용하지 않는다.
+	c.st.Blocks = append(c.st.Blocks, &blockRec{ID: "b9", Members: []int{5, 6}, Summary: okSummary, Active: true})
+	c.refresh()
+	if v := c.view(); string(v[4]) != msgs[4] {
+		t.Fatalf("assistant after system must stay: %s", v[4])
+	}
 }
 
 func TestDecompressFallsBackToStoredOriginals(t *testing.T) {

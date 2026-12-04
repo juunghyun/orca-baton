@@ -54,7 +54,7 @@ func (c *conv) refresh() {
 	c.cover = make([]*blockRec, len(c.msgs))
 	for _, b := range c.st.Blocks {
 		i, j, ok := c.span(b)
-		if !b.Active || !ok || slices.ContainsFunc(c.cover[i:j+1], func(x *blockRec) bool { return x != nil }) {
+		if !b.Active || !ok || c.afterSystem(i) || slices.ContainsFunc(c.cover[i:j+1], func(x *blockRec) bool { return x != nil }) {
 			continue
 		}
 		for p := i; p <= j; p++ {
@@ -74,6 +74,9 @@ func (c *conv) span(b *blockRec) (i, j int, ok bool) {
 	j, ok2 := c.pos[b.Members[len(b.Members)-1]]
 	return i, j, ok1 && ok2 && j-i == len(b.Members)-1
 }
+
+// afterSystem: 대화 중간의 system 메시지는 바로 뒤가 assistant 여야 한다(API 400). 그 자리에서 접기를 시작하면 요약(user)이 뒤에 온다.
+func (c *conv) afterSystem(i int) bool { return i > 0 && c.msgs[i-1].role == "system" }
 
 func (c *conv) folded() bool {
 	return slices.ContainsFunc(c.cover, func(b *blockRec) bool { return b != nil })
@@ -293,6 +296,9 @@ func (c *conv) carve(i, j int) (int, int, int) {
 	for i <= j && c.prot[i] {
 		i++
 		excluded++
+	}
+	for i <= j && c.afterSystem(i) {
+		i++ // 짝이 갈라지면 아래 고리가 더 좁힌다
 	}
 	for p := i; p <= j; p++ {
 		if c.prot[p] {
