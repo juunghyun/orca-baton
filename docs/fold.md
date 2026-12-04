@@ -266,7 +266,9 @@ Never folded (bili `kernel/src/recommend.ts:73-76`, `:121-156`, `kernel/src/conf
 - the latest user question: the last user message without tool results, and the last user message
   with any text;
 - the last 3 messages, and further back until 5,000 tokens are covered;
-- messages whose role is neither `user` nor `assistant`;
+- messages whose role is neither `user` nor `assistant`, and the message right after one: the API
+  wants a mid-conversation `system` message followed by an assistant message, and a fold starting
+  there would put a user-role summary in its place (HTTP 400);
 - the other half of any tool call or result that one of the above holds.
 
 The `compress` call itself (bili `kernel/src/protected.ts:18`) needs no rule: the call and its
@@ -375,7 +377,10 @@ account, so numbers and blocks carry over.
   Claude Code puts its markers on the newest messages, which are protected.
 - A tag is appended after the client's last block of a message, so a breakpoint on that block still
   ends the same cached prefix.
-- A new fold changes the prefix from the fold point on, once.
+- A new fold changes the prefix from the fold point on, once. Everything after the fold point is
+  written to the cache again: 50,000–75,000 tokens per fold in a real session of 80,000 tokens.
+  A fold of a few thousand tokens costs more than it saves; fold large, old ranges, rarely. The
+  proxy does not weigh this; the model decides.
 
 ## Known limits
 
@@ -395,8 +400,15 @@ account, so numbers and blocks carry over.
   folded. The usage log shows this as `"skip":"subagent"` lines and nothing else.
 - **A read is not kept.** Text returned by `decompress` is in the context only until the turn hands
   control back to the client; after that only the marker line with the file path remains.
-- Not exercised against the real API: everything here was tested against a fake upstream. That
-  includes the Claude Code headers the subagent test reads, which are taken from bili's notes.
+- **Compaction requests are not special-cased.** Claude Code's own summary request (request class
+  `compaction`) without an agent id is handled as the main conversation, so it is folded and can
+  carry a nudge.
+- **Tested against the real API once** (Claude Code, one personal session, 2026-12-04): observe mode,
+  `compress` with one and two ranges, a fold that swallows an older block, `decompress` read and
+  `restore`, the nudge, and state surviving a proxy restart. Not seen on the real API: the subagent
+  test (its headers are taken from bili's notes), compaction requests, and the loop limit.
+- **Usage logs and `.txt` copies are never deleted.** They grow under the state directory until you
+  remove them.
 
 ## Different from bili
 
