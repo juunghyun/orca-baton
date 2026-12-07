@@ -313,8 +313,10 @@ func marker(name, result string) string {
 	line = cut(strings.TrimSuffix(strings.TrimPrefix(line, "["), "]"), 300) // decompress 의 파일 경로가 잘리지 않을 길이
 	icon := "📦"
 	switch {
+	case strings.Contains(line, "FAILED") && strings.Contains(line, "proxy"):
+		icon = "❌" // 프록시 자체의 오류: 그 문구에는 모두 proxy 가 들어 있다(runTool)
 	case strings.Contains(line, "FAILED"):
-		icon = "❌"
+		icon = "⚠️" // 모델이 보낸 내용이 검증에 걸렸다
 	case name == decompressTool:
 		icon = "📤"
 	}

@@ -2,12 +2,16 @@ package fold
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 )
 
 func TestRulesAreAppendedBehindTheClientSystem(t *testing.T) {
-	for _, want := range []string{"FOLD TAGS\n", "Compression Philosophy:\n", "\nHOW TO COMPRESS\n", "KEEP VERBATIM", "Do not mimic the style of existing summaries in context; follow these rules."} {
+	// 안내문의 한도는 compress 가 실제로 쓰는 상수와 같아야 한다.
+	limits := fmt.Sprintf("a summary is %d to %d characters and must be smaller than the range it replaces; the ranges of one call must hold at least %d characters together",
+		minSummaryChars, maxSummaryChars, minRangeChars)
+	for _, want := range []string{"FOLD TAGS\n", limits, "Compression Philosophy:\n", "\nHOW TO COMPRESS\n", "KEEP VERBATIM", "Do not mimic the style of existing summaries in context; follow these rules."} {
 		if !strings.Contains(rulesText, want) {
 			t.Fatalf("rules prompt lacks %q", want)
 		}

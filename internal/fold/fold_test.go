@@ -177,7 +177,8 @@ func TestCompressRefusals(t *testing.T) {
 		{"short summary", "m00002–m00006 x\ntoo short", "[Compression FAILED: summary for m00002–m00006 is too short (9 chars, min 50)"},
 		{"long summary", "m00002–m00006 x\n" + strings.Repeat("y", 20001), "is too long (20001 chars, max 20000)"},
 		{"unknown numbers", "m00050–m00060 x\n" + okSummary, "[Compression FAILED: m00050–m00060 matches no message"},
-		{"too small", "m00006–m00007 x\n" + okSummary, "[Compression FAILED: no net shrink"},
+		// 줄지 않는 구간은 실패가 아니라 건너뜀이다.
+		{"too small", "m00006–m00007 x\n" + okSummary, "[Compression no-op: nothing was folded and nothing failed.]\nSkipped m00006–m00007 — no net shrink: its summary (~"},
 		{"under 5000 chars", "m00002–m00003 x\n" + okSummary, "total compressible content too small (3"},
 		{"protected only", "m00011–m00013 x\n" + okSummary, "[Compression no-op: nothing was folded and nothing failed.]\nRange m00011–m00013 folded nothing"},
 		{"first question only", "m00001 x\n" + okSummary, "[Compression no-op"},
@@ -191,6 +192,59 @@ func TestCompressRefusals(t *testing.T) {
 		if !strings.Contains(res, tc.want) || orig != nil || len(st.Blocks) != 0 || c.folded() {
 			t.Errorf("%s:\n got %s\nwant …%s…  (blocks=%d)", tc.name, res, tc.want, len(st.Blocks))
 		}
+	}
+}
+
+// 줄지 않는 구간은 그 구간만 건너뛴다: 같은 호출의 다른 구간은 접히고, 건너뛴 구간은 블록 번호를 쓰지 않는다.
+func TestCompressSkipsOnlyTheRangeThatDoesNotShrink(t *testing.T) {
+	st := freshState(t)
+	c := newTestConv(t, st, story())
+	res, orig := c.compress("m00006–m00007 tiny\n"+okSummary+"\nm00008–m00010 answer\n"+okSummary, now)
+	if !strings.HasPrefix(res, "[Compressed m00008–m00010 → 1 block(s), ~") || len(orig) != 1 || orig["b1"] == nil ||
+		!strings.Contains(res, "\nSkipped m00006–m00007 — no net shrink: its summary (~") || !strings.Contains(res, "Do not resend it; it can be folded later only as part of a larger range.") {
+		t.Fatalf("result: %s", res)
+	}
+	if got := shape(c.view()); got != "m00001 t1 m00003 t2 m00005 found it m00007 b1: m00008–m00010 m00011 t4 m00013" || len(st.Blocks) != 1 || st.NextBlock != 2 {
+		t.Fatalf("only the shrinking range must fold: %s (blocks=%d next=%d)", got, len(st.Blocks), st.NextBlock)
+	}
+	// 건너뛴 구간은 자리를 차지하지 않는다: m00002 는 짝(m00003)까지 넓어졌다가 건너뛰어지고, 뒤 구간이 그 짝을 다시 품는다.
+	msgs := story()
+	msgs[2], msgs[4] = toolRes("t1", 10), toolRes("t2", 6000)
+	c = newTestConv(t, freshState(t), msgs)
+	res, _ = c.compress("m00002–m00002 tiny\n"+okSummary+"\nm00003–m00005 rest\n"+okSummary, now)
+	if !strings.HasPrefix(res, "[Compressed m00002–m00005 → 1 block(s), ~") || !strings.Contains(res, "\nSkipped m00002–m00003 (requested as m00002–m00002) — no net shrink") || strings.Contains(res, "overlaps") {
+		t.Fatalf("a skipped range must not block a later one: %s", res)
+	}
+}
+
+// 구간이 보호 메시지에서 끊기면 결과가 어디서 끊겼고 무엇이 남았는지 알려준다. 대화 중간의 system 알림도 보호 메시지다.
+func TestCompressSaysWhereARangeWasCut(t *testing.T) {
+	st := freshState(t)
+	// m00006 자리에 system 알림: m00002–m00005 | m00006 system | m00007 found it … m00011 answer two
+	c := newTestConv(t, st, slices.Insert(story(), 5, `{"role":"system","content":[{"type":"text","text":"the date changed"}]}`))
+	res, _ := c.compress("m00002–m00011 everything\n"+okSummary, now)
+	want := "Excluded 1 protected message(s) from m00002–m00011 — they stay visible; do not target them in another compress call. " +
+		"The range was cut at protected system notice m00006: it now covers only m00002–m00005, and m00007–m00011 after it stays unfolded — send that part as its own range to fold it."
+	if !strings.HasPrefix(res, "[Compressed m00002–m00005 → 1 block(s), ~") || !strings.Contains(res, "\n"+want+"\n") {
+		t.Fatalf("result:\n%s\nwant note:\n%s", res, want)
+	}
+	// 잘린 조각이 줄지 않으면 건너뛰고, 요청한 구간의 무엇이 남은 것인지 적는다. 호출은 실패가 아니다.
+	st = freshState(t)
+	// m00006 found it, m00007 second question | m00008 system | m00009 use t3 …
+	c = newTestConv(t, st, slices.Insert(story(), 7, `{"role":"system","content":[{"type":"text","text":"note"}]}`))
+	res, orig := c.compress("m00006–m00011 the answer\n"+okSummary, now)
+	if !strings.HasPrefix(res, "[Compression no-op: nothing was folded and nothing failed.]\nExcluded 1 protected message(s) from m00006–m00011") ||
+		!strings.Contains(res, "cut at protected system notice m00008: it now covers only m00006–m00007, and m00009–m00011 after it stays unfolded") ||
+		!strings.Contains(res, "\nSkipped m00006–m00007 (requested as m00006–m00011) — no net shrink") || orig != nil || len(st.Blocks) != 0 {
+		t.Fatalf("result:\n%s", res)
+	}
+	// 끝의 보호 구역에서 끊긴 경우: 잘린 뒤가 합계 한도에 걸려 실패해도 왜 작아졌는지 같이 돌려준다.
+	st = freshState(t)
+	c = newTestConv(t, st, story())
+	c.prot[3] = true // m00004 를 보호 메시지로 본다
+	if res, _ = c.compress("m00002–m00010 everything\n"+okSummary, now); !strings.HasPrefix(res, "[Compression FAILED: total compressible content too small (") ||
+		!strings.Contains(res, "Nothing was folded.]\nExcluded 1 protected message(s) from m00002–m00010") || !strings.Contains(res, "cut at protected message m00004: it now covers only m00002–m00003, and m00005–m00010 after it stays unfolded") {
+		t.Fatalf("result:\n%s", res)
 	}
 }
 

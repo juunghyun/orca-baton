@@ -212,8 +212,12 @@ func TestLoopStopsAfterTenResponses(t *testing.T) {
 	if len(up.seen()) != maxRounds || len(blocks) != 2*maxRounds {
 		t.Fatalf("want %d upstream requests, got %d (%d client blocks)", maxRounds, len(up.seen()), len(blocks))
 	}
-	if blocks[1].text != "\n❌ [fold] Compression FAILED: summary for m00002–m00006 is too short (5 chars, min 50). The summary must capture the range's key information. Nothing was folded.\n" {
+	// 모델이 보낸 내용이 검증에 걸린 것은 ⚠️, 프록시 자체의 오류만 ❌.
+	if blocks[1].text != "\n⚠️ [fold] Compression FAILED: summary for m00002–m00006 is too short (5 chars, min 50). The summary must capture the range's key information. Nothing was folded.\n" {
 		t.Fatalf("failure receipt: %q", blocks[1].text)
+	}
+	if got := marker(compressTool, "[Compression FAILED: the proxy could not save its state (disk full). Nothing was folded.]"); !strings.HasPrefix(got, "\n❌ [fold] ") {
+		t.Fatalf("proxy error receipt: %q", got)
 	}
 	if delta["stop_reason"] != "end_turn" {
 		t.Fatalf("the turn must end cleanly at the limit: %v", delta)

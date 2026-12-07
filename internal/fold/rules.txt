@@ -15,7 +15,10 @@ TOOLS
 Both tools run inside the proxy. When the call returns, continue the task you were doing; do not wait for the user.
 A folded range appears as a message starting with "[Compressed conversation section bN: mNNNNN–mNNNNN]". It is a summary you wrote earlier — history, not a new request from the user.
 Lines such as "📦 [fold] Compressed …" in your earlier messages are receipts written by the proxy when a call ran. Never write such lines yourself.
-The first user message, the latest user question and the most recent messages are protected and cannot be folded.
+The first user message, the latest user question and the most recent messages are protected and cannot be folded. System notices that appear in the middle of the conversation are protected too, and they carry no tag.
+A range is cut at the first protected message inside it: only the part before that message is folded, and the result says where the range was cut and what is left.
+Limits: a summary is 50 to 20000 characters and must be smaller than the range it replaces; the ranges of one call must hold at least 5000 characters together. A range whose summary is not smaller is skipped. Do not fold ranges of only a few hundred tokens, and never resend a range that was skipped or that failed as it was.
+Inside a summary, never start a line with a range such as "m00150–m00220": unless it overlaps an earlier range of the same call, that line is read as the header of a new block and the summary ends there.
 
 Compression Philosophy:
 - All compression serves the primary task, but be frugal.

@@ -246,14 +246,20 @@ For each entry:
 3. **Carve** the protected zone: protected messages at the head are skipped, and the range is cut at
    the first protected message after that (bili `kernel/src/unit-projection.ts:372-413`). Then
    narrow again until no tool pair is split. A range left empty is reported as "folded nothing",
-   not as an error (bili `kernel/src/compress.ts:1839-1847`).
+   not as an error (bili `kernel/src/compress.ts:1839-1847`). When the cut shortened the range, the
+   result names the protected message it was cut at, the range that is folded and the part after
+   it that was left: system notices in the middle of the conversation are protected and carry no
+   tag, so the model cannot see the cut coming.
 4. **Record** a block. Blocks inside the range are consumed: the new block covers their messages and
    they become inactive (bili `kernel/src/compress.ts:2014-2040`).
 
 The whole call is rejected, and nothing is folded, when an entry cannot be parsed, a summary is
-shorter than 50 or longer than 20,000 characters, the ranges together hold fewer than 5,000
-characters, or a summary is not smaller than what it replaces (bili `kernel/src/config.ts:32-36`,
-`kernel/src/compress.ts:649`, `:2155-2189`, `src/stream.ts:1586-1602`).
+shorter than 50 or longer than 20,000 characters, or the ranges together hold fewer than 5,000
+characters (bili `kernel/src/config.ts:32-36`, `kernel/src/compress.ts:649`, `:2155-2189`,
+`src/stream.ts:1586-1602`). A range whose summary is not smaller than what it replaces is skipped on
+its own, with a note, and the other ranges of the call are still folded. Rejecting the whole call
+there let one range, cut down to a fragment at a system notice, discard every other range of the
+call, and the model, not knowing why, sent the same range again.
 
 The original messages of every block are written to `<session id>.d/<block id>.json` next to the
 state file, before the block is recorded.

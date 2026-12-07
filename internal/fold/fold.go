@@ -330,6 +330,7 @@ func (c *conv) carve(i, j int) (int, int, int) {
 }
 
 // compress 는 compress 호출 하나를 실행한다. 검증에 걸리면 아무것도 접지 않는다(한 호출은 전부 아니면 전무).
+// 줄지 않는 구간만은 그 구간 하나를 건너뛴다: 보호 메시지에서 잘려 작아진 조각이 호출 전체를 버리게 하지 않는다.
 // 접었으면 상태가 바뀌어 있고, originals(블록 ID → 접힌 메시지 원문 배열)를 호출한 쪽이 저장해야 한다.
 func (c *conv) compress(content string, now time.Time) (result string, originals map[string]json.RawMessage) {
 	fail := func(format string, args ...any) (string, map[string]json.RawMessage) {
@@ -369,41 +370,68 @@ func (c *conv) compress(content string, now time.Time) (result string, originals
 			notes = append(notes, "Skipped "+label+" — it overlaps an earlier range in this call. Keep ranges disjoint.")
 			continue
 		}
+		wj := j
 		i, j, excluded := c.carve(i, j)
 		if i > j {
 			notes = append(notes, "Range "+label+" folded nothing — it lies inside the protected zone (first user message, latest user question, the most recent messages), which always stays visible. Do not resend it; target older ranges.")
 			continue
 		}
+		got := refName(c.msgs[i].ref) + "–" + refName(c.msgs[j].ref)
 		if excluded > 0 {
-			notes = append(notes, fmt.Sprintf("Excluded %d protected message(s) from %s — they stay visible; do not target them in another compress call.", excluded, label))
+			note := fmt.Sprintf("Excluded %d protected message(s) from %s — they stay visible; do not target them in another compress call.", excluded, label)
+			// 구간이 보호 메시지에서 끊겼으면 어디서 끊겼고 무엇이 남았는지 적는다: 대화 중간의 system 알림에는 번호표가 없어
+			// 모델은 자기 구간이 왜 줄었는지 알 수 없고, 모르면 같은 구간을 다시 보낸다.
+			if k := slices.Index(c.prot[j+1:wj+1], true); k >= 0 {
+				cut, kind := j+1+k, "message"
+				if c.msgs[cut].role == "system" {
+					kind = "system notice"
+				}
+				note += fmt.Sprintf(" The range was cut at protected %s %s: it now covers only %s", kind, refName(c.msgs[cut].ref), got)
+				if cut < wj {
+					note += fmt.Sprintf(", and %s–%s after it stays unfolded — send that part as its own range to fold it", refName(c.msgs[cut+1].ref), refName(c.msgs[wj].ref))
+				}
+				note += "."
+			}
+			notes = append(notes, note)
 		}
 		b := &blockRec{ID: "b" + strconv.Itoa(nextBlock), Topic: e.topic, Summary: e.summary, Created: now.UTC().Format(time.RFC3339), Active: true}
-		nextBlock++
-		p := pending{b: b, i: i, j: j}
+		p, size := pending{b: b, i: i, j: j}, 0
 		for q := i; q <= j; q++ {
-			taken[q] = true
 			b.Members = append(b.Members, c.msgs[q].ref)
 			if old := c.cover[q]; old == nil {
 				b.Tokens += c.msgs[q].tokens
-				chars += c.msgs[q].chars
+				size += c.msgs[q].chars
 			} else if !slices.Contains(p.consumed, old) {
 				// 안에 든 예전 블록은 새 블록이 삼킨다. 크기는 그 요약이 지금 차지하는 만큼만 센다.
 				p.consumed = append(p.consumed, old)
 				b.Tokens += estTokens(old.text())
-				chars += len([]rune(old.Summary))
+				size += len([]rune(old.Summary))
 			}
 		}
-		if after := estTokens(b.text()); after >= b.Tokens {
-			return fail("no net shrink — the summary for %s (~%d tokens) is not smaller than the range it replaces (~%d tokens).", b.label(), after, b.Tokens)
+		after := estTokens(b.text())
+		if after >= b.Tokens {
+			if got != label {
+				got += " (requested as " + label + ")"
+			}
+			notes = append(notes, fmt.Sprintf("Skipped %s — no net shrink: its summary (~%d tokens) is not smaller than the ~%d tokens it would replace. Do not resend it; it can be folded later only as part of a larger range.", got, after, b.Tokens))
+			continue
 		}
-		saved += b.Tokens - estTokens(b.text())
+		// 접기로 한 구간만 자리와 블록 번호를 차지한다.
+		for q := i; q <= j; q++ {
+			taken[q] = true
+		}
+		nextBlock++
+		chars += size
+		saved += b.Tokens - after
 		plan = append(plan, p)
 	}
 	if len(plan) == 0 {
 		return "[Compression no-op: nothing was folded and nothing failed.]\n" + strings.Join(notes, "\n") + "\nContinue your current task.", nil
 	}
 	if chars < minRangeChars {
-		return fail("total compressible content too small (%d chars across %d range(s), min %d). Combine more messages into your range(s).", chars, len(plan), minRangeChars)
+		// 잘린 구간이 이 한도에 걸렸을 수 있다: 왜 작아졌는지(notes)를 같이 돌려준다.
+		res, _ := fail("total compressible content too small (%d chars across %d range(s), min %d). Combine more messages into your range(s).", chars, len(plan), minRangeChars)
+		return strings.Join(append([]string{res}, notes...), "\n"), nil
 	}
 
 	originals = map[string]json.RawMessage{}
