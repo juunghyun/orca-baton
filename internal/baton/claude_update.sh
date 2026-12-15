@@ -12,6 +12,11 @@
 # → 락을 잡은 한 탭만 설치하고, 나머지는 기다렸다가 버전을 다시 본다(그때는 이미 최신이라 통과).
 #   설치가 끝난 뒤엔 바이너리가 제자리에 돌아왔는지 확인하고 나서야 cswap 으로 넘어간다.
 #
+# 왜 옆 폴더에 까나(2026-12-15): 재부팅 뒤 Orca 가 탭을 한꺼번에 살려 부하가 큰 때, 제자리 설치가 claude 를 치워 둔 채
+# 멈췄다. 나머지 탭은 락을 90초 기다리다 "PATH 에 claude 가 없습니다"로 죽었고, 기다리는 동안 켜져 있던 마우스 추적이
+# ^[[<35;… 를 화면과 입력에 쏟았다. → 옆 폴더(STAGE)에 다 깔고 실행까지 확인한 뒤에만 바꿔 끼운다. 그래서 설치 중에도
+#   지금 claude 는 그대로 쓸 수 있고, 다른 탭은 락을 기다리지 않고 바로 지금 버전으로 뜬다.
+#
 # 항상 exit 0 — 업데이트 확인/설치 실패가 claude 실행을 막으면 안 된다.
 # 끄기: baton.json autoUpdate=false (한 번만: CC_NO_UPDATE=1)
 
@@ -38,6 +43,8 @@ FAILED="$STATE/update-failed"   # HUD 3행이 ⚠실패 로 띄운다
 # npm 으로 깐 claude 가 아니면 할 일이 없다 (공식 설치본은 스스로 업데이트). 여기서 안 멈추면 bin 을 40초 기다린다.
 command -v npm >/dev/null && command -v node >/dev/null && [[ -n "$NPM_PREFIX" ]] || exit 0
 [[ -e "$BIN" || -d "$LOCK" ]] || exit 0
+# 되살린 탭은 마우스 추적이 켜진 채일 수 있다. 여기서 기다리는 동안 마우스 신호가 글자로 쌓이지 않게 끈다(claude 가 뜨면 다시 켠다).
+[[ -t 2 ]] && printf '\033[?1000l\033[?1002l\033[?1003l\033[?1006l' >&2
 
 installed_version() {
   [[ -f "$PKG_JSON" ]] || return 0
@@ -61,23 +68,23 @@ wait_for_bin() {
 
 lock_held=""
 release_lock() { [[ -n "$lock_held" ]] && rm -rf "$LOCK"; lock_held=""; }
+# 기다리지 않는다: 남이 설치 중이면 지금 claude 가 멀쩡하니(옆 폴더 설치) 바로 실패를 돌려준다.
 acquire_lock() {
-  local i=0 holder
+  local holder
   mkdir -p "$(dirname "$LOCK")" 2>/dev/null
-  while (( i < 900 )); do          # 최대 90초 — 설치 한 번보다 넉넉히
+  for _ in 1 2; do
     if mkdir "$LOCK" 2>/dev/null; then
       echo $$ > "$LOCK/pid" 2>/dev/null
       lock_held=1
       trap release_lock EXIT INT TERM
       return 0
     fi
-    # 죽은 홀더가 남긴 락은 회수한다 (Ctrl-C·강제종료·재부팅).
+    # 죽은 홀더가 남긴 락은 회수한다 (Ctrl-C·강제종료·재부팅). 재부팅 뒤엔 pid 가 남의 프로세스와 겹칠 수 있어 30분 넘은 락도 회수.
     holder="$(cat "$LOCK/pid" 2>/dev/null)"
-    if [[ -z "$holder" ]] || ! kill -0 "$holder" 2>/dev/null; then
-      rm -rf "$LOCK" 2>/dev/null
-      continue
+    if [[ -n "$holder" ]] && kill -0 "$holder" 2>/dev/null && [[ -z "$(find "$LOCK" -maxdepth 0 -mmin +30 2>/dev/null)" ]]; then
+      return 1
     fi
-    sleep 0.1; (( i++ ))
+    rm -rf "$LOCK" 2>/dev/null
   done
   return 1
 }
@@ -116,7 +123,7 @@ if up_to_date "$installed"; then
 fi
 
 if ! acquire_lock; then
-  echo "${YEL}![baton] $(m "waited 90s for another tab's update; running the installed ${installed:-?}" "다른 탭의 업데이트를 90초 기다렸습니다. 설치된 ${installed:-?} 로 실행합니다")${R}" >&2
+  echo "${DIM}[baton] $(m "another tab is updating Claude Code; running the installed ${installed:-?}" "다른 탭이 Claude Code 를 업데이트 중이라 설치된 ${installed:-?} 로 실행합니다")${R}" >&2
   wait_for_bin || echo "${YEL}![baton] $(m "$BIN is missing" "$BIN 이 없습니다")${R}" >&2
   exit 0
 fi
@@ -130,13 +137,22 @@ if up_to_date "$installed"; then
 fi
 
 echo "${YEL}⬆${R} Claude Code ${installed:-$(m "(none)" "(없음)")} → ${BOLD}$latest${R} $(m "updating…" "업데이트 중…")" >&2
-if npm install -g "$PKG@$latest" --no-fund --no-audit --loglevel=error >&2; then
+STAGE="$NPM_PREFIX/.baton-claude-stage"   # 같은 볼륨이라 mv 가 이름만 바꾼다
+DST="$NPM_PREFIX/lib/node_modules/$PKG"
+rm -rf "$STAGE"
+if npm install -g --prefix "$STAGE" "$PKG@$latest" --no-fund --no-audit --loglevel=error >&2 \
+  && "$STAGE/bin/claude" --version >/dev/null 2>&1 \
+  && mkdir -p "$(dirname "$DST")" "$NPM_PREFIX/bin" \
+  && { [[ ! -e "$DST" ]] || mv "$DST" "$STAGE/old"; } \
+  && { mv "$STAGE/lib/node_modules/$PKG" "$DST" || { [[ -e "$STAGE/old" ]] && mv "$STAGE/old" "$DST"; false; }; } \
+  && ln -sfn "$(readlink "$STAGE/bin/claude")" "$BIN.baton-new" && mv -f "$BIN.baton-new" "$BIN"; then
   echo "${GRN}✓${R} Claude Code $latest $(m "installed" "설치 완료")" >&2
   rm -f "$FAILED"
 else
   mkdir -p "$(dirname "$FAILED")" && touch "$FAILED"
   echo "${YEL}![baton] $(m "update failed; running the installed ${installed:-?}. By hand: npm i -g $PKG@latest" "업데이트에 실패해 설치된 ${installed:-?} 로 실행합니다. 직접: npm i -g $PKG@latest")${R}" >&2
 fi
+rm -rf "$STAGE"   # 옛 버전도 여기 있다. 이미 떠 있는 claude 는 지워진 파일로도 계속 돈다
 release_lock
 
 # 여기서 bin 이 없으면 cswap 이 exec 단계에서 파이썬 트레이스백으로 죽는다. 먼저 알려준다.

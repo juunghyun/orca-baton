@@ -2,6 +2,8 @@ package baton
 
 import (
 	"os"
+	"os/exec"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -61,5 +63,52 @@ func TestOrcaLinkAndOneShot(t *testing.T) {
 	}
 	if rc, log = s.runAs(link, dir, nil, "--version"); rc != 0 || runs(log)[0] != cfg+"[--model][opus][--version]" {
 		t.Fatalf("--version: rc=%d log=%q", rc, log)
+	}
+}
+
+// 업데이트는 옆 폴더에 깔고 바꿔 끼운다: 설치 중에도 지금 claude 가 남아 있어야 하고, 남이 설치 중이면 기다리지 않는다.
+func TestClaudeUpdateKeepsBinaryDuringInstall(t *testing.T) {
+	tmp := t.TempDir()
+	prefix, state, fake := tmp+"/prefix", tmp+"/state", tmp+"/fakebin"
+	os.MkdirAll(fake, 0o755)
+	os.WriteFile(fake+"/npm", []byte(`#!/bin/bash
+dir=$4; ver=${5##*@}
+[[ -x "$NPM_PREFIX/bin/claude" ]] || echo gone >> "$MARK"
+p="$dir/lib/node_modules/@anthropic-ai/claude-code"
+mkdir -p "$p/bin" "$dir/bin"
+printf '{\n  "name": "x",\n  "version": "%s"\n}\n' "$ver" > "$p/package.json"
+printf '#!/bin/sh\necho %s\n' "$ver" > "$p/bin/claude.exe"; chmod +x "$p/bin/claude.exe"
+ln -sfn ../lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe "$dir/bin/claude"
+`), 0o755)
+	env := append(os.Environ(), "PATH="+fake+":"+os.Getenv("PATH"), "NPM_PREFIX="+prefix, "XDG_STATE_HOME="+state, "MARK="+tmp+"/mark")
+	run := func(args ...string) string {
+		cmd := exec.Command("/bin/bash", args...)
+		cmd.Env = env
+		out, _ := cmd.CombinedOutput()
+		return string(out)
+	}
+	run(fake+"/npm", "install", "-g", "--prefix", prefix, "pkg@1.0.0")
+	os.Remove(tmp + "/mark")
+	os.MkdirAll(state+"/orca-baton", 0o755)
+	os.WriteFile(state+"/orca-baton/claude-latest", []byte("2.0.0\n"), 0o644)
+
+	// 남이 설치 중(살아 있는 pid 가 락을 쥠)이면 기다리지 않고 지금 버전으로 넘긴다.
+	os.MkdirAll(state+"/orca-baton/claude-update.lock", 0o755)
+	os.WriteFile(state+"/orca-baton/claude-update.lock/pid", []byte(strconv.Itoa(os.Getpid())), 0o644)
+	if out := run("-c", updateScript); !strings.Contains(out, "another tab is updating") {
+		t.Fatalf("busy lock: %q", out)
+	}
+	os.RemoveAll(state + "/orca-baton/claude-update.lock")
+
+	out := run("-c", updateScript)
+	got, _ := exec.Command(prefix + "/bin/claude").Output()
+	if string(got) != "2.0.0\n" {
+		t.Fatalf("not updated: claude says %q, script said %q", got, out)
+	}
+	if mark, err := os.ReadFile(tmp + "/mark"); err == nil {
+		t.Fatalf("claude went missing during install: %q", mark)
+	}
+	if _, err := os.Stat(prefix + "/.baton-claude-stage"); err == nil {
+		t.Fatal("stage folder left behind")
 	}
 }
