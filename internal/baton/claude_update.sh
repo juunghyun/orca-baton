@@ -17,13 +17,21 @@
 # ^[[<35;… 를 화면과 입력에 쏟았다. → 옆 폴더(STAGE)에 다 깔고 실행까지 확인한 뒤에만 바꿔 끼운다. 그래서 설치 중에도
 #   지금 claude 는 그대로 쓸 수 있고, 다른 탭은 락을 기다리지 않고 바로 지금 버전으로 뜬다.
 #
+# 네이티브 설치본(2026-12-22): 12-15 사고 뒤 claude 가 네이티브판(~/.local/share/claude/versions/<버전>)으로 바뀌었는데
+# 이 스크립트는 npm 판만 봐서 아무것도 안 했고, 네이티브 자체 업데이트는 꺼 둬서(DISABLE_AUTOUPDATER) 버전이 멈췄다.
+# → 네이티브면 `claude install <버전>` 으로 갱신한다. 새 파일을 versions/ 에 받은 뒤 링크만 한 번에 바꿔서(실측: 110만 번 확인 중
+#   빈 순간 0) 떠 있는 세션과 다른 탭은 영향이 없다. 실행 직전에 거는 이유는 npm 판과 같다(새 탭이 처음부터 새 모델을 안다).
+#
 # 항상 exit 0 — 업데이트 확인/설치 실패가 claude 실행을 막으면 안 된다.
 # 끄기: baton.json autoUpdate=false (한 번만: CC_NO_UPDATE=1)
 
 PKG="@anthropic-ai/claude-code"
+NATIVE_DIST="https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases"
+NATIVE=""
+real="$(realpath "$(command -v claude 2>/dev/null)" 2>/dev/null)"
+[[ -z "${NPM_PREFIX:-}" && "$real" == */claude/versions/* ]] && NATIVE=1   # NPM_PREFIX 를 받으면 npm 판(시험도 이걸로 npm 판을 고른다)
 # npm 전역 경로: PATH 의 claude 가 npm 설치본이면 그 경로에서 바로 얻는다 (npm prefix -g 는 0.1초 걸린다).
-if [[ -z "${NPM_PREFIX:-}" ]]; then
-  real="$(realpath "$(command -v claude 2>/dev/null)" 2>/dev/null)"
+if [[ -z "$NATIVE" && -z "${NPM_PREFIX:-}" ]]; then
   if [[ "$real" == */lib/node_modules/@anthropic-ai/claude-code/* ]]; then
     NPM_PREFIX="${real%%/lib/node_modules/*}"
   else
@@ -32,6 +40,7 @@ if [[ -z "${NPM_PREFIX:-}" ]]; then
 fi
 PKG_JSON="$NPM_PREFIX/lib/node_modules/$PKG/package.json"
 BIN="$NPM_PREFIX/bin/claude"
+[[ -n "$NATIVE" ]] && BIN="$(command -v claude)"   # ~/.local/bin/claude 링크. 래퍼가 고정해 둔 경로와 같다
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/orca-baton"
 LOCK="$STATE/claude-update.lock"
 # 화면 문구: m "English" "한국어" (언어는 cc-baton 이 CC_BATON_LANG 으로 넘긴다)
@@ -40,13 +49,17 @@ R=$'\033[0m'; DIM=$'\033[2m'; BOLD=$'\033[1m'; GRN=$'\033[38;5;42m'; YEL=$'\033[
 
 [[ -n "$CC_NO_UPDATE" ]] && exit 0
 FAILED="$STATE/update-failed"   # HUD 3행이 ⚠실패 로 띄운다
-# npm 으로 깐 claude 가 아니면 할 일이 없다 (공식 설치본은 스스로 업데이트). 여기서 안 멈추면 bin 을 40초 기다린다.
-command -v npm >/dev/null && command -v node >/dev/null && [[ -n "$NPM_PREFIX" ]] || exit 0
-[[ -e "$BIN" || -d "$LOCK" ]] || exit 0
+# npm 판도 네이티브 판도 아니면(Homebrew 등) 할 일이 없다. 여기서 안 멈추면 bin 을 40초 기다린다.
+if [[ -z "$NATIVE" ]]; then
+  command -v npm >/dev/null && command -v node >/dev/null && [[ -n "$NPM_PREFIX" ]] || exit 0
+  [[ -e "$BIN" || -d "$LOCK" ]] || exit 0
+fi
 # 되살린 탭은 마우스 추적이 켜진 채일 수 있다. 여기서 기다리는 동안 마우스 신호가 글자로 쌓이지 않게 끈다(claude 가 뜨면 다시 켠다).
 [[ -t 2 ]] && printf '\033[?1000l\033[?1002l\033[?1003l\033[?1006l' >&2
 
 installed_version() {
+  # 네이티브: 링크가 가리키는 파일 이름이 버전이다. 다른 탭이 바꿨을 수 있어 매번 다시 읽는다
+  if [[ -n "$NATIVE" ]]; then basename "$(realpath "$BIN" 2>/dev/null)"; return 0; fi
   [[ -f "$PKG_JSON" ]] || return 0
   # node 를 띄우지 않고 읽는다. package.json 최상위 "version" 이 첫 번째로 나온다
   local v
@@ -97,8 +110,13 @@ latest=""
 [[ -n "$(find "$CHECKED" -mmin -30 2>/dev/null)" ]] && latest="$(cat "$CHECKED" 2>/dev/null)"
 if [[ -z "$latest" ]]; then
   # 레지스트리 조회는 5초 안에 못 받으면 포기(오프라인·VPN). 그냥 깔린 걸로 켠다.
-  latest="$(curl -fsS --max-time 5 "https://registry.npmjs.org/$PKG/latest" 2>/dev/null \
-    | node -p "JSON.parse(require('fs').readFileSync(0,'utf8')).version" 2>/dev/null)"
+  if [[ -n "$NATIVE" ]]; then
+    latest="$(curl -fsS --max-time 5 "$NATIVE_DIST/latest" 2>/dev/null)"
+    [[ "$latest" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || latest=""   # 오류 페이지를 버전으로 받지 않는다
+  else
+    latest="$(curl -fsS --max-time 5 "https://registry.npmjs.org/$PKG/latest" 2>/dev/null \
+      | node -p "JSON.parse(require('fs').readFileSync(0,'utf8')).version" 2>/dev/null)"
+  fi
   [[ -n "$latest" ]] && mkdir -p "$STATE" && printf '%s\n' "$latest" > "$CHECKED"
 fi
 
@@ -137,6 +155,19 @@ if up_to_date "$installed"; then
 fi
 
 echo "${YEL}⬆${R} Claude Code ${installed:-$(m "(none)" "(없음)")} → ${BOLD}$latest${R} $(m "updating…" "업데이트 중…")" >&2
+if [[ -n "$NATIVE" ]]; then
+  # 끝났는지는 링크가 새 버전을 가리키는지로 본다(설치기 출력·종료 코드보다 확실하다)
+  "$BIN" install "$latest" >/dev/null 2>&1
+  if [[ "$(installed_version)" == "$latest" ]]; then
+    echo "${GRN}✓${R} Claude Code $latest $(m "installed" "설치 완료")" >&2
+    rm -f "$FAILED"
+  else
+    mkdir -p "$(dirname "$FAILED")" && touch "$FAILED"
+    echo "${YEL}![baton] $(m "update failed; running the installed ${installed:-?}. By hand: claude install latest" "업데이트에 실패해 설치된 ${installed:-?} 로 실행합니다. 직접: claude install latest")${R}" >&2
+  fi
+  release_lock
+  exit 0
+fi
 STAGE="$NPM_PREFIX/.baton-claude-stage"   # 같은 볼륨이라 mv 가 이름만 바꾼다
 DST="$NPM_PREFIX/lib/node_modules/$PKG"
 rm -rf "$STAGE"

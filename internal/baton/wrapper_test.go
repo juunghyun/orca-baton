@@ -112,3 +112,37 @@ ln -sfn ../lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe "$dir/bin/c
 		t.Fatal("stage folder left behind")
 	}
 }
+
+// 네이티브 설치본(…/claude/versions/<버전> 링크)이면 npm 이 아니라 `claude install <최신>` 으로 갱신한다.
+func TestClaudeUpdateNative(t *testing.T) {
+	tmp := t.TempDir()
+	vers, bin, state := tmp+"/share/claude/versions", tmp+"/bin", tmp+"/state"
+	os.MkdirAll(vers, 0o755)
+	os.MkdirAll(bin, 0o755)
+	os.MkdirAll(state+"/orca-baton", 0o755)
+	// 가짜 네이티브 claude: install <v> 면 versions/<v> 를 만들고 링크를 바꾼다(진짜처럼 ln 후 mv 로 한 번에)
+	os.WriteFile(vers+"/1.0.0", []byte(`#!/bin/bash
+[[ $1 == install ]] || exit 1
+cp "$0" "$VERS/$2"; ln -sfn "$VERS/$2" "$FAKEBIN/claude.new"; mv -f "$FAKEBIN/claude.new" "$FAKEBIN/claude"
+`), 0o755)
+	os.Symlink(vers+"/1.0.0", bin+"/claude")
+	os.WriteFile(state+"/orca-baton/claude-latest", []byte("2.0.0\n"), 0o644)
+	env := []string{"PATH=" + bin + ":/usr/bin:/bin", "XDG_STATE_HOME=" + state, "VERS=" + vers, "FAKEBIN=" + bin, "HOME=" + tmp}
+	run := func() string {
+		cmd := exec.Command("/bin/bash", "-c", updateScript)
+		cmd.Env = env
+		out, _ := cmd.CombinedOutput()
+		return string(out)
+	}
+	out := run()
+	if got, _ := os.Readlink(bin + "/claude"); got != vers+"/2.0.0" {
+		t.Fatalf("not updated: link -> %q, script said %q", got, out)
+	}
+	if _, err := os.Stat(state + "/orca-baton/update-failed"); err == nil {
+		t.Fatal("failure mark left")
+	}
+	// 이미 최신이면 아무것도 안 한다(가짜 claude 는 install 외 인자에 1 을 돌려주지만 불리지도 않아야 한다)
+	if out = run(); strings.Contains(out, "updating") {
+		t.Fatalf("re-ran install when up to date: %q", out)
+	}
+}
